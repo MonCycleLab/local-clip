@@ -1,0 +1,53 @@
+[package]
+name = "localclip-tauri"
+version = "0.3.0"
+description = "LocalClip — local-network clipboard sync (Windows)"
+authors = ["LocalClip"]
+edition = "2021"
+
+[lib]
+# Required for Tauri on Windows; the actual binary is produced by main.rs.
+name = "localclip_tauri_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# Tauri & Tauri plugins
+tauri = { version = "2", features = [] }
+tauri-plugin-opener = "2"
+
+# Shared Rust core — same crate the macOS app links against.
+localclip-core = { path = "../../core/localclip-core" }
+
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+once_cell = "1"
+
+# Cross-platform clipboard read/write. On Windows it talks Win32 clipboard;
+# on macOS it talks NSPasteboard — same Rust call site either way, so the
+# same Tauri app runs on this Mac for dev preview before being shipped to
+# Windows.
+arboard = { version = "3", features = ["image-data"] }
+hostname = "0.4"
+# PNG -> RGBA decode for received-image clipboard writes.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+# Cross-platform clipboard-change listener. On Windows it registers a
+# native AddClipboardFormatListener (the path docs/04-tech-stack.md calls for);
+# on macOS it observes NSPasteboard. Same handler trait either way.
+clipboard-master = "4"
+# For DPAPI ciphertext in the on-disk config (Windows only).
+base64 = "0.22"
+
+# Windows-only deps: DPAPI bindings for at-rest encryption of the group code.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_Security_Cryptography",
+    "Win32_System_Memory",
+] }

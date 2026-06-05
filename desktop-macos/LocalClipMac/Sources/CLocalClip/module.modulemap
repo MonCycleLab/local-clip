@@ -1,0 +1,4 @@
+module CLocalClip {
+    header "localclip.h"
+    export *
+}

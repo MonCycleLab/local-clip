@@ -1,0 +1,18 @@
+[package]
+name = "localclip-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "localclip"
+path = "src/main.rs"
+
+[dependencies]
+localclip-core = { path = "../localclip-core" }
+tokio = { workspace = true }
+clap = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+uuid = { workspace = true }

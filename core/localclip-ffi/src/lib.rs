@@ -1,0 +1,248 @@
+//! C ABI for embedding LocalClip's core in non-Rust hosts (Swift on macOS/iOS,
+//! Kotlin on Android, etc.).
+//!
+//! Design choices:
+//!
+//! * Events are JSON strings. Hosts deserialize on their side. This keeps the
+//!   ABI small and stable across protocol versions.
+//! * Hosts pull events with `lc_node_poll_event` from a timer/run-loop rather
+//!   than register a callback. Callbacks into the host would need careful
+//!   thread-safety from inside the tokio runtime — a pull queue avoids that.
+//! * All returned C strings must be freed with `lc_string_free`.
+
+use std::ffi::{CStr, CString};
+use std::os::raw::c_char;
+use std::sync::Arc;
+
+use once_cell::sync::OnceCell;
+use tokio::runtime::Runtime;
+use tokio::sync::{mpsc, Mutex};
+
+use localclip_core::{crypto, Node, NodeConfig, NodeEvent};
+
+/// Shared multi-thread tokio runtime that owns all async tasks for the
+/// process. Created lazily on first use.
+fn runtime() -> &'static Runtime {
+    static RT: OnceCell<Runtime> = OnceCell::new();
+    RT.get_or_init(|| {
+        Runtime::new().expect("failed to create tokio runtime")
+    })
+}
+
+/// Initialize logging. Safe to call multiple times; subsequent calls no-op.
+#[no_mangle]
+pub extern "C" fn lc_init_logging() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "info".into()),
+            )
+            .with_target(false)
+            .try_init();
+    });
+}
+
+/// Opaque handle returned by `lc_node_start`. The host treats it as a pointer.
+pub struct LcNode {
+    inner: Arc<Node>,
+    events: Mutex<mpsc::UnboundedReceiver<NodeEvent>>,
+}
+
+/// Generate a fresh random group code. Caller must free with `lc_string_free`.
+#[no_mangle]
+pub extern "C" fn lc_generate_group_code() -> *mut c_char {
+    let code = crypto::generate_group_code();
+    CString::new(code).expect("no NUL in code").into_raw()
+}
+
+/// Start a node. Returns NULL on failure. All inputs are borrowed C strings
+/// (the FFI does not retain them past this call).
+///
+/// * `port`: 0 means "pick an ephemeral port".
+#[no_mangle]
+pub extern "C" fn lc_node_start(
+    device_id: *const c_char,
+    device_name: *const c_char,
+    group_code: *const c_char,
+    port: u16,
+) -> *mut LcNode {
+    let result = (|| -> anyhow::Result<*mut LcNode> {
+        let did = c_str_to_string(device_id)?;
+        let name = c_str_to_string(device_name)?;
+        let code = c_str_to_string(group_code)?;
+
+        let cfg = NodeConfig {
+            device_id: did,
+            device_name: name,
+            group_code: code,
+            listen_port: port,
+            // The host re-applies its persisted blocklist via lc_node_block_device
+            // right after start.
+            blocked_device_ids: Vec::new(),
+        };
+
+        let (node, events) = runtime().block_on(Node::start(cfg))?;
+        let handle = Box::new(LcNode {
+            inner: node,
+            events: Mutex::new(events),
+        });
+        Ok(Box::into_raw(handle))
+    })();
+    result.unwrap_or(std::ptr::null_mut())
+}
+
+/// Free a node handle. The node is stopped (its background tasks are dropped
+/// when the Arc count hits zero — though the leaked mDNS daemon keeps running
+/// until the process exits, which is fine for our use).
+#[no_mangle]
+pub extern "C" fn lc_node_free(node: *mut LcNode) {
+    if node.is_null() {
+        return;
+    }
+    unsafe {
+        drop(Box::from_raw(node));
+    }
+}
+
+/// Broadcast a piece of text as a clipboard update from this device.
+#[no_mangle]
+pub extern "C" fn lc_node_broadcast_text(node: *mut LcNode, text: *const c_char) {
+    if node.is_null() {
+        return;
+    }
+    let node = unsafe { &*node };
+    let Ok(text) = c_str_to_string(text) else { return };
+    let inner = node.inner.clone();
+    runtime().spawn(async move {
+        inner.broadcast_text(text).await;
+    });
+}
+
+/// Broadcast an image as a clipboard update.
+///
+/// `format` is a NUL-terminated tag like "png". `data`/`data_len` carry the
+/// raw image bytes (may contain NUL, hence the explicit length). The FFI
+/// copies the bytes before returning, so the caller may free them immediately.
+#[no_mangle]
+pub extern "C" fn lc_node_broadcast_image(
+    node: *mut LcNode,
+    format: *const c_char,
+    width: u32,
+    height: u32,
+    data: *const u8,
+    data_len: usize,
+) {
+    if node.is_null() || data.is_null() {
+        return;
+    }
+    let node = unsafe { &*node };
+    let format = c_str_to_string(format).unwrap_or_else(|_| "png".to_string());
+    let bytes = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
+    let inner = node.inner.clone();
+    runtime().spawn(async move {
+        inner.broadcast_image(format, width, height, bytes).await;
+    });
+}
+
+/// The TCP port the node is actually listening on. The host should persist
+/// this and pass it back as `port` on the next start for stable reconnects.
+#[no_mangle]
+pub extern "C" fn lc_node_listen_port(node: *mut LcNode) -> u16 {
+    if node.is_null() {
+        return 0;
+    }
+    let node = unsafe { &*node };
+    node.inner.listen_port()
+}
+
+/// Kick a device: refuse/drop its connection and stop syncing with it.
+#[no_mangle]
+pub extern "C" fn lc_node_block_device(node: *mut LcNode, device_id: *const c_char) {
+    if node.is_null() {
+        return;
+    }
+    let node = unsafe { &*node };
+    let Ok(id) = c_str_to_string(device_id) else { return };
+    let inner = node.inner.clone();
+    runtime().spawn(async move {
+        inner.block_device(&id).await;
+    });
+}
+
+/// Reverse [`lc_node_block_device`].
+#[no_mangle]
+pub extern "C" fn lc_node_unblock_device(node: *mut LcNode, device_id: *const c_char) {
+    if node.is_null() {
+        return;
+    }
+    let node = unsafe { &*node };
+    let Ok(id) = c_str_to_string(device_id) else { return };
+    let inner = node.inner.clone();
+    runtime().spawn(async move {
+        inner.unblock_device(&id).await;
+    });
+}
+
+/// Poll for the next pending event.
+///
+/// Returns a JSON string (caller frees with `lc_string_free`) or NULL when no
+/// events are queued. Host should call this periodically from a timer.
+///
+/// JSON envelope:
+/// ```json
+/// {"type":"peer_online","device_id":"...","device_name":"..."}
+/// {"type":"peer_offline","device_id":"..."}
+/// {"type":"clip_received_text","from":"...","from_name":"...","timestamp_ms":...,"text":"..."}
+/// {"type":"clip_received_image","from":"...","from_name":"...","timestamp_ms":...,"format":"png","width":..,"height":..,"data_b64":"..."}
+/// ```
+#[no_mangle]
+pub extern "C" fn lc_node_poll_event(node: *mut LcNode) -> *mut c_char {
+    if node.is_null() {
+        return std::ptr::null_mut();
+    }
+    let node = unsafe { &*node };
+    let evt = runtime().block_on(async {
+        let mut rx = node.events.lock().await;
+        rx.try_recv().ok()
+    });
+    match evt {
+        Some(e) => CString::new(localclip_core::embed::event_to_json(&e))
+            .map(|s| s.into_raw())
+            .unwrap_or(std::ptr::null_mut()),
+        None => std::ptr::null_mut(),
+    }
+}
+
+/// Snapshot of currently known peers. Returns a JSON array string (caller
+/// frees with `lc_string_free`).
+#[no_mangle]
+pub extern "C" fn lc_node_peers_json(node: *mut LcNode) -> *mut c_char {
+    if node.is_null() {
+        return std::ptr::null_mut();
+    }
+    let node = unsafe { &*node };
+    let peers = runtime().block_on(node.inner.peers());
+    let json = localclip_core::embed::peers_to_json(&peers);
+    CString::new(json).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+}
+
+/// Free a string returned by any `lc_*` function.
+#[no_mangle]
+pub extern "C" fn lc_string_free(s: *mut c_char) {
+    if s.is_null() {
+        return;
+    }
+    unsafe {
+        drop(CString::from_raw(s));
+    }
+}
+
+fn c_str_to_string(s: *const c_char) -> anyhow::Result<String> {
+    if s.is_null() {
+        anyhow::bail!("null string");
+    }
+    let cstr = unsafe { CStr::from_ptr(s) };
+    Ok(cstr.to_str()?.to_string())
+}

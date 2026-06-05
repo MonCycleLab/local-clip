@@ -1,0 +1,33 @@
+[workspace]
+resolver = "2"
+members = [
+    "localclip-core",
+    "localclip-cli",
+    "localclip-ffi",
+    "localclip-jni",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["LocalClip"]
+
+[workspace.dependencies]
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+anyhow = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+sha2 = "0.10"
+hkdf = "0.12"
+chacha20poly1305 = "0.10"
+rand = "0.8"
+uuid = { version = "1", features = ["v4"] }
+mdns-sd = "0.13"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+bytes = "1"
+base64 = "0.22"

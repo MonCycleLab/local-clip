@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LocalClip</string>
+    <string name="accessibility_description">Lets LocalClip watch clipboard changes in the background so it can sync them to your other devices on the same network.</string>
+</resources>

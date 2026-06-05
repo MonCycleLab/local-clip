@@ -1,0 +1,22 @@
+[package]
+name = "localclip-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "localclip_ffi"
+# staticlib: linked into the Swift app at compile time.
+# cdylib:    for languages (e.g. Kotlin/JNA, Python) that load shared objects.
+crate-type = ["staticlib", "cdylib"]
+
+[dependencies]
+localclip-core = { path = "../localclip-core" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+once_cell = "1"
+base64 = { workspace = true }
