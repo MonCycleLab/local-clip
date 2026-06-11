@@ -1,3 +1,18 @@
+# LocalClip .gitignore
+#
+# Policy (this is an open-source repo): everything a person needs to *compile
+# and use* the project goes into git — including cross-platform prebuilt
+# binaries (the Rust core's xcframework / Android .so) and the generated Xcode
+# project, so people can build the apps without first installing every Rust
+# cross-toolchain. We ONLY ignore:
+#   (a) pure build caches that cargo / npm / gradle / xcodebuild regenerate
+#       automatically and that are huge + machine-specific, and
+#   (b) per-machine files (absolute SDK paths, editor state, OS junk).
+#
+# NOTE: vendor/*.xcframework and jniLibs/*.so ARE committed. They are compiled
+# from core/ — after changing the Rust core, re-run scripts/build_rust_apple.sh
+# / scripts/build_android_libs.sh and commit the regenerated binaries too.
+
 # ---- editor / OS junk ----
 .DS_Store
 .idea/
@@ -5,48 +20,37 @@
 *.swp
 *.swo
 
-# ---- Rust ----
-# Build artifacts for the workspace + every nested crate's target/.
+# ---- pure build caches (auto-regenerated; do NOT commit) ----
+# Rust
 target/
 **/*.rs.bk
-# `Cargo.lock` IS committed (this is an application workspace; we want
-# reproducible builds across machines).
-
-# ---- macOS / iOS Apple builds (desktop-macos/) ----
-.build/
-.swiftpm/
-Package.resolved.bak
-# Built .app output of scripts/build_macos_app.sh
-desktop-macos/LocalClipMac/dist/
-# XcodeGen-generated project — regenerate with `xcodegen generate` from project.yml.
-desktop-macos/LocalClip.xcodeproj/
-desktop-macos/LocalClip.xcworkspace/
-# Rust core xcframework — produced by scripts/build_rust_apple.sh.
-desktop-macos/vendor/
-# Xcode user/build state.
-*.xcodeproj/xcuserdata/
-*.xcworkspace/xcuserdata/
-xcuserdata/
-DerivedData/
-
-# ---- Tauri / Node (desktop-windows/) ----
+# Node / Tauri / SvelteKit
 node_modules/
 .svelte-kit/
 desktop-windows/build/
-# Tauri-generated capability / schema bindings (regenerate on build)
 desktop-windows/src-tauri/gen/schemas/
-
-# ---- Android (mobile-android/) ----
+# Swift / Xcode build state (NOT the .xcodeproj itself — that's committed)
+.build/
+.swiftpm/
+Package.resolved.bak
+DerivedData/
+xcuserdata/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+desktop-macos/LocalClipMac/dist/
+# Gradle / Android build
 .gradle/
 build/
 captures/
 .externalNativeBuild/
 .cxx/
-# Holds an absolute SDK path — machine-specific, must not be shared.
-local.properties
-# Native libs are produced by scripts/build_android_libs.sh — regenerable.
-mobile-android/app/src/main/jniLibs/
 
-# ---- generated CI / logs / temp ----
+# ---- machine-specific (must NOT be shared) ----
+# Holds an absolute Android SDK path.
+local.properties
+
+# ---- transient / logs ----
 /tmp/
 *.log
+
+# Cargo.lock IS committed (application workspace → reproducible builds).
