@@ -1,149 +1,225 @@
 # 同步协议规范
 
-> 协议版本：`v0.1.0`（草案，未冻结）
+> 协议版本：`v1`（与代码里的 `PROTOCOL_VERSION` 常量保持一致）
 
-## 消息封装
+## 总览
 
-所有线上消息使用 **Protobuf** 编码，外层用 QUIC stream 传输。每个 stream 一条消息（或多条事件流，由消息类型决定）。
+| 层 | 选择 |
+|---|---|
+| 设备发现 | mDNS / DNS-SD（`mdns-sd` crate） |
+| 传输 | **TCP**（`tokio::net::TcpStream`） |
+| 握手 | 公开 nonce 交换 → HKDF-SHA256 派生会话密钥 |
+| 帧加密 | **ChaCha20-Poly1305**，每帧新生成 12 字节 nonce |
+| 消息编码 | **JSON**（`serde_json`），二进制负载（图像）字段用 base64 |
+| 鉴权 | 组 PSK 派生自添加码；不在同组的设备解密失败 |
 
-```protobuf
-syntax = "proto3";
-package localclip.v1;
+## 添加码 → 组 PSK 派生
 
-message Envelope {
-  uint32 protocol_version = 1;
-  bytes  sender_device_id = 2;   // 16B
-  uint64 sequence         = 3;   // 单调递增，per-sender
-  google.protobuf.Timestamp sent_at = 4;
-
-  oneof payload {
-    Hello             hello = 10;
-    Welcome           welcome = 11;
-    ClipboardEvent    clipboard = 12;
-    ImageChunk        image_chunk = 13;
-    Heartbeat         heartbeat = 14;
-    KickNotice        kick = 15;
-  }
-
-  bytes signature = 99;          // Ed25519 over (payload bytes)
-}
 ```
+add_code  = "427315"            // 6 位数字字符串
+normalized = 去除空白/连字符，留下纯数字
+
+PSK = HKDF-SHA256(
+    salt:  "localclip-group-v1",
+    ikm:   normalized.bytes,
+    info:  "psk",
+).expand(32)                    // 32 字节组对称密钥
+
+gfp = SHA-256(PSK)[..8]         // 8 字节公开组指纹，可上 mDNS
+```
+
+添加码本身**从不上网**；只用本地派生。`gfp`（组指纹）是从 PSK 派生出的公开 8 字节值，挂在 mDNS TXT 记录里给同组设备做过滤，但因为是哈希后的截断，本身不暴露 PSK。
+
+> **熵的取舍**：6 位数字 ≈ 20 bits 熵。攻击者要破解需先在同 LAN 上（mDNS 才能到达），然后暴力枚举 100 万次。本工具的威胁模型是友好的小型 LAN，这个强度合适；若未来想加固，把 HKDF 换成 Argon2 即可，单点修改不影响 UI。
 
 ## 设备发现
 
 ### mDNS 服务
 - 服务类型：`_localclip._tcp.local.`
-- TXT 记录：
+- TXT 记录（小写键，UTF-8 值）：
   - `v=1`（协议版本）
-  - `id=<base32 device_id>`（16B → 26 字符）
+  - `did=<device_id>`（12 字符十六进制 / UUID 前缀，UTF-8 字符串）
   - `name=<utf8 device_name>`
-  - `gid=<base32 group_id>`（8B 组 ID，由 group_psk 派生）
+  - `gfp=<hex(SHA-256(PSK)[..8])>`（组指纹，16 字符十六进制）
 
-设备只对外宣告自己的 `group_id`；不在同组的设备直接忽略。
+设备只对外宣告自己的 `gfp`；浏览端在收到 `ServiceResolved` 时按 `gfp` 字段过滤，**非同组直接忽略**。
 
 ### 端口
-QUIC 监听端口：随机分配（mDNS SRV 记录广播实际端口）
+TCP 监听端口：首次启动随机分配 → 持久化（macOS UserDefaults / Windows config / Android SharedPreferences）→ 下次启动复用。
+若持久化端口被占用，回退到临时端口并重新持久化。
+实际端口通过 mDNS SRV 记录广播。
 
-## 添加码 → 组密钥派生
+### 多地址处理
+mDNS 通常会把设备的**每张网卡**地址都报上来（WiFi IPv4 / IPv6 全球 / IPv6 link-local / VPN tunnel / 蜂窝……），且很多不可路由。`DiscoveredPeer` 携带 `addrs: Vec<IpAddr>`，节点拨号时**逐个尝试**：
 
-```
-add_code = "alpha beta gamma delta"   // 4 个 BIP39 单词
-
-seed = HKDF-SHA256(
-    salt: "localclip.v1.group",
-    ikm:  utf8_bytes(add_code 标准化后)
-)
-
-group_psk = seed[0..32]      // 32B 组对称密钥
-group_id  = seed[32..40]     // 8B 公开组 ID
-```
-
-添加码本身从不上网；只用本地派生。
+- 跳过 IPv6 link-local（`fe80::*`，没 scope id 拨不通）
+- 跳过 IPv6 loopback
+- IPv4 优先于 IPv6
+- 每次 connect 设 3 秒超时
+- 任一地址成功握手即停止
 
 ## 握手
 
-复用 QUIC 自带的 TLS 1.3，配合 PSK extension（RFC 8773）：
+握手不直接套 TLS，是个轻量自起协议；目标是双方派生出**同一把会话密钥**。攻击者就算抓到全部握手报文，没有 PSK 也派生不出会话密钥。
 
-1. 客户端连接服务端的 QUIC endpoint
-2. TLS 握手使用 `group_psk` 作为外部 PSK
-3. 握手成功 = 双方都知道添加码
-4. 应用层补一轮设备身份交换：
-   - `Hello { device_id, device_name, ed25519_pubkey }`
-   - `Welcome { device_id, device_name, ed25519_pubkey, accepted: bool }`
-5. 任一方可以拒绝（如对端已被踢出黑名单）
+```
+              <16B 帧前的明文握手>
+Dialer    →   Acceptor:   MAGIC(4)='LCLP' || version(4 LE) || nonce_dialer(16)
+Acceptor  →   Dialer:     MAGIC(4)='LCLP' || version(4 LE) || nonce_acceptor(16)
 
-握手成功后，连接长期保持；后续所有消息都在这条连接上。
+双方：
+  salt_32 = sorted(nonce_dialer, nonce_acceptor) 拼接   // 32 字节
+  sessionKey = HKDF-SHA256(
+      salt: salt_32,
+      ikm:  PSK,
+      info: "session-v1",
+  ).expand(32)
+```
 
-## 剪贴板事件
+`sorted()` 确保双方派生出**相同**的 salt 顺序，不依赖谁是 dialer。
+版本号不匹配 → 立即关闭（无加密）。
 
-```protobuf
-message ClipboardEvent {
-  enum ContentType { TEXT = 0; IMAGE = 1; URL = 2; }
-  ContentType type = 1;
-  uint64 content_hash = 2;       // xxHash64 of normalized content
-  uint32 total_size = 3;
+之后所有消息走加密帧。
 
-  oneof body {
-    string text = 10;             // type=TEXT/URL
-    ImageRef image = 11;          // type=IMAGE
-  }
-}
+### 加密帧格式
 
-message ImageRef {
-  string mime = 1;          // "image/png" / "image/jpeg"
-  uint32 width = 2;
-  uint32 height = 3;
-  bytes  hash = 4;          // 完整图像内容哈希（用于 ImageChunk 索引）
-  uint32 chunk_count = 5;
-}
+```
++-------------------+-------------------+-----------------+
+| length (4B LE)    | nonce (12B)       | ciphertext (N B)|
++-------------------+-------------------+-----------------+
+```
 
-message ImageChunk {
-  bytes  image_hash = 1;
-  uint32 chunk_index = 2;
-  bytes  data = 3;          // ≤ 64KB
-  bool   last = 4;
+- `length`：`nonce + ciphertext` 总字节数（**不含**长度字段本身），最大 `MAX_FRAME_BYTES = 48 MiB`
+- `nonce`：每帧随机生成 12 字节
+- `ciphertext`：ChaCha20-Poly1305(key=sessionKey, nonce=nonce, plaintext=JSON 字节, aad=空)；包含 16 字节认证 tag
+
+解密失败（认证 tag 不通过）→ 连接关闭、peer 重连扫描接管。
+
+## 消息层
+
+握手完成后第一条消息双方各发一个 `Hello`：
+
+```json
+{ "type": "Hello",
+  "protocol_version": 1,
+  "device_id": "...",
+  "device_name": "...",
+  "group_fingerprint": "<hex>"   // 二次校验：和 mDNS 里 gfp 应该一致
 }
 ```
 
-- 文本：直接放在 `text` 字段
-- 图像：先发 `ClipboardEvent` 携带 `ImageRef`（元数据），再发若干 `ImageChunk`
-- 接收方可对已知 `image_hash` 直接复用（去重）
+`group_fingerprint` 不一致 → 关闭（防 PSK 撞车情况下的串扰）。
+对端 `device_id == 我自己的 device_id` → 关闭（防自环）。
 
-## 心跳与离线判定
+之后剪贴板事件：
 
-- 每 5s 发一次 `Heartbeat`
-- 连续 15s 收不到 → 标记 peer 为离线
-- 离线 peer 保留在 UI 列表中（置灰）
+```json
+{ "type": "ClipUpdate",
+  "source": "<device_id>",            // 始发设备
+  "seq": 12,                          // per-source 单调递增
+  "timestamp_ms": 1736812800123,
+  "content_hash": "<hex sha-256>",    // payload.raw_bytes() 的 SHA-256
+  "payload": { ... }                  // 见下
+}
+```
 
-## 踢出
+`payload` 是个 tagged union：
 
-被踢出方收到 `KickNotice` 后：
-- 立即停止与该组通信
-- 从本地配置中移除该组
-- UI 提示"已被 XX 踢出 YY 组"
+```json
+// 文本
+{ "kind": "text", "text": "..." }
 
-踢出操作只需组内任一台设备发起；其他设备同步更新黑名单。
+// 图像
+{ "kind": "image",
+  "format": "png",
+  "width": 1920,
+  "height": 1080,
+  "data": "<base64 of PNG bytes>"
+}
+```
 
-## 序列号与去重
+### 图像传输：整帧
 
-每个发送方维护单调递增 `sequence`。接收方对每个 `(sender, sequence)` 去重。
+图像作为 **`ClipUpdate.payload` 内一个 base64 字段**发送，**不分块**。
 
-理由：QUIC 已经保证 stream 内顺序，但允许了多 stream；若同一设备从两个网络（如 WiFi 切换）发出消息可能乱序。
+- **原始字节硬上限**：`MAX_IMAGE_BYTES = 32 MiB`（覆盖 5K Retina 全屏截图等绝大多数场景）
+- 超过 32 MiB → 发送端写 WARN 日志、丢弃这次广播，不影响后续
+- base64 膨胀 ~33% → 帧体最大 ~43 MiB → 小于 `MAX_FRAME_BYTES = 48 MiB`
+- 接收端通过 `content_hash` 去重，相同图像不重复写剪贴板
+
+> 不分块的原因：剪贴板图像几乎都 < 10 MB，千兆 LAN 下 32 MiB 单帧 < 0.5 秒；分块带来的重组 / 乱序 / 部分失败 / 超时 / 进度上报代码成本远大于收益。**真到需要超大文件分块的场景**（Phase 5 的文件同步），单独引入新消息类型，不污染剪贴板路径。
+
+### 心跳
+
+```json
+{ "type": "Ping" }
+```
+
+- 每 5 秒发一次（writer 任务里和 `out_rx.recv()` 用 `tokio::select!` 并行）
+- 接收端单纯丢弃，**作用是续命读循环**——`reader.recv()` 包了 `tokio::time::timeout(15s, ...)`，超时即判定 peer 死亡、关闭连接、`mark_peer_offline_if_session_matches`、reconnect sweep 接管
+
+## 防回写 + 去重
+
+`LoopbackGuard`（`core/localclip-core/src/protocol.rs`）：
+
+```rust
+pub struct LoopbackGuard {
+    seen: VecDeque<(Instant, [u8; 32])>,
+    ttl: Duration,        // 默认 30 秒
+    capacity: usize,      // 默认 256
+}
+```
+
+`broadcast_text` / `broadcast_image` 进入时：
+
+1. 算 `content_hash`
+2. `was_recent(&hash)` → 是 → 丢弃（这是刚收到或刚广播过的）
+3. `remember(hash)` 后才发出
+
+`run_peer_session` 收到 `ClipUpdate` 时：
+
+1. 解 hex 出 `content_hash`
+2. `was_recent` → 是 → 丢弃
+3. `remember(hash)` 后投递 `NodeEvent::ClipReceived`
+
+宿主侧（macOS/Windows/Android）写剪贴板前会再置 `suppressNextClip` 标志做辅助防御。两道闸足够。
+
+## 重连 / 离线判定
+
+- **应用层心跳超时（15s）** 是认定 peer 离线的**主**机制
+- mDNS `ServiceRemoved` 事件**不**触发 offline（mdns-sd 的记录缓存到期会反复触发，不可靠）
+- TCP EOF → 立即 mark_offline，reconnect sweep 5 秒内尝试重连
+- Reconnect sweep（每 5 秒）：对 `discovered` 里所有"无 outbox" 的 peer，按 dial 端规则（小 device_id 主拨）轮询 `dial_any`，每个地址 3 秒超时
+
+## 踢出（Kick）
+
+设计为**本地 blocklist**，不走协议消息：
+
+- 用户在 GUI 点踢出 → 本机加入 blocklist（持久化）+ 关闭与该 peer 的当前会话 + 从 `peers` map 移除 + 不再 dial 它 + 收到该 peer 的入连接也直接拒绝
+- 真要硬隔离（不允许重新加入）：用户点 "New group" 重新生成添加码、只把新码发给保留下来的设备
+
+不引入"广播 kick 通知"消息，理由：
+- 节省一种消息类型
+- 被踢方知不知道无所谓——它发的内容到不了我们就行
+- "全组共识踢出" 在 P2P + 添加码模型里本来就办不到（攻击者再开一个组就是了），所以追求全组一致没有意义
 
 ## 协议演化
 
-- `protocol_version` 字段允许未来升级
-- 不同版本设备相遇时：取双方最小版本作为协商版本；如最小版本不支持 `ClipboardEvent v2` 等扩展，降级
-- 实战策略：每次升级保持 N-1 兼容；N-2 直接拒绝并提示用户更新
+- `Hello.protocol_version` 字段让未来升级有路径
+- 新增消息类型 = 加新 enum variant + serde 自动反序列化未知字段不报错（旧版客户端忽略）
+- 弃用字段 = 保留兼容若干版本
 
 ## 安全模型
 
 | 威胁 | 防御 |
 |---|---|
-| 局域网内嗅探者读取剪贴板 | QUIC TLS-PSK 加密 |
-| 未授权设备伪装入组 | 必须有添加码 → group_psk |
-| 重放攻击 | 序列号 + 时间戳 |
-| 一台设备被入侵泄露 PSK | 添加码可旋转；设备级踢出 |
-| 长期监听学习添加码 | 添加码不上网；离线暴力破解需 BIP39 4词 ≈ 2048^4 ≈ 2^44，加上 HKDF 慢化设计成本高 |
+| 局域网内嗅探者读取剪贴板 | TCP 之上 ChaCha20-Poly1305 加密；没 PSK 解不开 |
+| 未授权设备伪装入组 | 必须有添加码 → 派生不出 PSK 就握不了手 |
+| 篡改攻击 | ChaCha20-Poly1305 AEAD，篡改后认证 tag 失败 → 连接关闭 |
+| 重放攻击 | session_id 每连接新生成；旧会话密文换会话不能复用；`LoopbackGuard` 兜底 |
+| 一台设备被入侵泄露 PSK | 用户点 "New group" 旋转添加码、把新码发给保留的设备 |
+| 长期监听学习添加码 | 添加码不上网；离线暴力破解需 6 位数字 ≈ 10^6，但攻击者**必须先在 LAN 上**才能利用——同 LAN 已经能 ARP / port-scan，威胁模型相符 |
 
-未覆盖：物理拿到设备的攻击者能读 Keychain / Keystore 的存储。这超出本工具防御范围。
+**未覆盖**：
+- 物理拿到设备的攻击者能读 Keychain / DPAPI / EncryptedSharedPreferences 的存储。超出本工具防御范围
+- 同组的恶意成员（你自愿邀请进来又翻脸的同事）。被信任的设备本来就有完整权限，靠 "New group" 旋转码踢人，不靠加密

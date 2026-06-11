@@ -12,13 +12,18 @@ target/
 # `Cargo.lock` IS committed (this is an application workspace; we want
 # reproducible builds across machines).
 
-# ---- macOS Swift Package Manager (desktop-macos/) ----
+# ---- macOS / iOS Apple builds (desktop-macos/) ----
 .build/
 .swiftpm/
 Package.resolved.bak
 # Built .app output of scripts/build_macos_app.sh
 desktop-macos/LocalClipMac/dist/
-# Xcode (when we add it in Phase 4)
+# XcodeGen-generated project — regenerate with `xcodegen generate` from project.yml.
+desktop-macos/LocalClip.xcodeproj/
+desktop-macos/LocalClip.xcworkspace/
+# Rust core xcframework — produced by scripts/build_rust_apple.sh.
+desktop-macos/vendor/
+# Xcode user/build state.
 *.xcodeproj/xcuserdata/
 *.xcworkspace/xcuserdata/
 xcuserdata/

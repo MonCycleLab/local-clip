@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <!-- App Group: shared between the main app and the Share Extension.
+         Both read the same group code from Keychain (via Access Group) and
+         drop / consume clipboard contents through the shared container. -->
+    <key>com.apple.security.application-groups</key>
+    <array>
+        <string>group.com.localclip.shared</string>
+    </array>
+    <key>keychain-access-groups</key>
+    <array>
+        <string>$(AppIdentifierPrefix)com.localclip.shared</string>
+    </array>
+</dict>
+</plist>

@@ -1,0 +1,97 @@
+# XcodeGen spec for the LocalClip Apple workspace.
+#
+# Generates LocalClip.xcodeproj + LocalClip.xcworkspace containing:
+#   - LocalClipMac:    macOS menu bar app
+#   - LocalClipiOS:    iOS main app
+#   - LocalClipShare:  iOS Share Extension (embedded in LocalClipiOS)
+#   - LocalClipKit:    shared Swift Package (referenced from both apps + ext)
+#
+# All three product targets pull the Rust core in through LocalClipKit, which
+# binary-targets vendor/LocalClipCore.xcframework (built by
+# scripts/build_rust_apple.sh).
+#
+# Regenerate after editing this file:    xcodegen generate
+# Then open in Xcode:                    open LocalClip.xcworkspace
+
+name: LocalClip
+
+options:
+  bundleIdPrefix: com.localclip
+  deploymentTarget:
+    macOS: "13.0"
+    iOS: "16.0"
+  createIntermediateGroups: true
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    # Manual signing with the ad-hoc "Sign to Run Locally" identity so the
+    # project builds + runs on the simulator without any Apple Developer
+    # account configuration. When the user later wants real devices /
+    # TestFlight, switch CODE_SIGN_STYLE to Automatic and set DEVELOPMENT_TEAM.
+    CODE_SIGN_STYLE: Automatic
+    CODE_SIGN_IDENTITY: "-"
+    DEVELOPMENT_TEAM: ""
+    ENABLE_USER_SCRIPT_SANDBOXING: NO
+
+packages:
+  LocalClipKit:
+    path: LocalClipKit
+
+targets:
+
+  LocalClipMac:
+    type: application
+    platform: macOS
+    sources:
+      - path: LocalClipMac
+        excludes: ["*.entitlements", "Info.plist"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.localclip.mac
+        PRODUCT_NAME: LocalClip
+        INFOPLIST_FILE: LocalClipMac/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LocalClipMac/LocalClipMac.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "0.4.0"
+    dependencies:
+      - package: LocalClipKit
+
+  LocalClipiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: LocalClipiOS
+        excludes: ["*.entitlements", "Info.plist"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.localclip.ios
+        PRODUCT_NAME: LocalClip
+        INFOPLIST_FILE: LocalClipiOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LocalClipiOS/LocalClipiOS.entitlements
+        TARGETED_DEVICE_FAMILY: "1,2"   # iPhone + iPad
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "0.4.0"
+    dependencies:
+      - package: LocalClipKit
+      - target: LocalClipShare
+
+  LocalClipShare:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: LocalClipShare
+        excludes: ["*.entitlements", "Info.plist"]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.localclip.ios.share
+        PRODUCT_NAME: LocalClipShare
+        INFOPLIST_FILE: LocalClipShare/Info.plist
+        CODE_SIGN_ENTITLEMENTS: LocalClipShare/LocalClipShare.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        MARKETING_VERSION: "0.4.0"
+        CURRENT_PROJECT_VERSION: "0.4.0"
+    dependencies:
+      - package: LocalClipKit

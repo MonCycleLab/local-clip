@@ -5,13 +5,17 @@ import CLocalClip
 ///
 /// One `LocalClipCore` instance owns one running node. Drop it (or call
 /// `stop()`) to free Rust-side resources.
-final class LocalClipCore {
+///
+/// Shared across all Apple platforms (macOS / iOS / Share Extension) through
+/// the LocalClipKit package — the underlying C symbols come from the
+/// `LocalClipCore.xcframework` binary target.
+public final class LocalClipCore {
     private var handle: OpaquePointer?
-    private(set) var deviceId: String
-    private(set) var deviceName: String
-    private(set) var groupCode: String
+    public private(set) var deviceId: String
+    public private(set) var deviceName: String
+    public private(set) var groupCode: String
 
-    enum Event {
+    public enum Event {
         case peerOnline(deviceId: String, deviceName: String)
         case peerOffline(deviceId: String)
         case clipReceivedText(from: String, fromName: String, timestampMs: UInt64, text: String)
@@ -19,26 +23,32 @@ final class LocalClipCore {
                                format: String, width: Int, height: Int, data: Data)
     }
 
-    struct Peer: Identifiable, Hashable {
-        let deviceId: String
-        let deviceName: String
-        let online: Bool
-        var id: String { deviceId }
+    public struct Peer: Identifiable, Hashable, Sendable {
+        public let deviceId: String
+        public let deviceName: String
+        public let online: Bool
+        public var id: String { deviceId }
+
+        public init(deviceId: String, deviceName: String, online: Bool) {
+            self.deviceId = deviceId
+            self.deviceName = deviceName
+            self.online = online
+        }
     }
 
     /// One-time logging init for the Rust core.
-    static func initLogging() {
+    public static func initLogging() {
         lc_init_logging()
     }
 
-    /// Random uppercase group code. Caller owns the resulting String.
-    static func generateGroupCode() -> String {
+    /// Fresh 6-digit numeric group code.
+    public static func generateGroupCode() -> String {
         guard let raw = lc_generate_group_code() else { return "" }
         defer { lc_string_free(raw) }
         return String(cString: raw)
     }
 
-    init(deviceId: String, deviceName: String, groupCode: String, preferredPort: UInt16 = 0) throws {
+    public init(deviceId: String, deviceName: String, groupCode: String, preferredPort: UInt16 = 0) throws {
         self.deviceId = deviceId
         self.deviceName = deviceName
         self.groupCode = groupCode
@@ -46,7 +56,6 @@ final class LocalClipCore {
         let h: OpaquePointer? = deviceId.withCString { did in
             deviceName.withCString { name in
                 groupCode.withCString { code in
-                    // `lc_node_start` returns `LcNode *`, imported as OpaquePointer?.
                     return lc_node_start(did, name, code, preferredPort)
                 }
             }
@@ -60,7 +69,7 @@ final class LocalClipCore {
     }
 
     /// The TCP port actually bound (persist + reuse for stable reconnects).
-    var listenPort: UInt16 {
+    public var listenPort: UInt16 {
         guard let h = handle else { return 0 }
         return lc_node_listen_port(h)
     }
@@ -69,31 +78,31 @@ final class LocalClipCore {
         stop()
     }
 
-    func stop() {
+    public func stop() {
         if let h = handle {
             lc_node_free(h)
             handle = nil
         }
     }
 
-    func broadcastText(_ text: String) {
+    public func broadcastText(_ text: String) {
         guard let h = handle else { return }
         text.withCString { cstr in
             lc_node_broadcast_text(h, cstr)
         }
     }
 
-    func blockDevice(_ deviceId: String) {
+    public func blockDevice(_ deviceId: String) {
         guard let h = handle else { return }
         deviceId.withCString { lc_node_block_device(h, $0) }
     }
 
-    func unblockDevice(_ deviceId: String) {
+    public func unblockDevice(_ deviceId: String) {
         guard let h = handle else { return }
         deviceId.withCString { lc_node_unblock_device(h, $0) }
     }
 
-    func broadcastImage(format: String, width: Int, height: Int, data: Data) {
+    public func broadcastImage(format: String, width: Int, height: Int, data: Data) {
         guard let h = handle, !data.isEmpty else { return }
         format.withCString { fmt in
             data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
@@ -103,8 +112,8 @@ final class LocalClipCore {
         }
     }
 
-    /// Returns the next queued event, or nil if there are none right now.
-    func pollEvent() -> Event? {
+    /// Pull the next queued event, or nil if there are none right now.
+    public func pollEvent() -> Event? {
         guard let h = handle, let raw = lc_node_poll_event(h) else {
             return nil
         }
@@ -113,7 +122,7 @@ final class LocalClipCore {
         return Self.parseEvent(json)
     }
 
-    func currentPeers() -> [Peer] {
+    public func currentPeers() -> [Peer] {
         guard let h = handle, let raw = lc_node_peers_json(h) else {
             return []
         }

@@ -1,6 +1,9 @@
 import SwiftUI
 
-struct ContentView: View {
+/// The two-pane layout shared by macOS and iOS. All clipboard / platform work
+/// is delegated to `AppState` so this view contains no `NSPasteboard` or
+/// `UIPasteboard` calls and compiles on every Apple platform.
+public struct ContentView: View {
     @EnvironmentObject var state: AppState
     @State private var editingName = false
     @State private var draftName = ""
@@ -8,7 +11,9 @@ struct ContentView: View {
     @State private var showInviteSheet = false
     @State private var peerToKick: LocalClipCore.Peer?
 
-    var body: some View {
+    public init() {}
+
+    public var body: some View {
         VStack(spacing: 0) {
             topPane
             Divider()
@@ -54,17 +59,15 @@ struct ContentView: View {
                         .font(.system(.title, design: .monospaced).weight(.bold))
                         .textSelection(.enabled)
                     Button {
-                        copyToClipboard(state.groupCode)
+                        state.copyTextLocally(state.groupCode)
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
-                    .help("Copy code")
                     .buttonStyle(.borderless)
                     Spacer()
                     Button("New group") {
                         state.resetGroup()
                     }
-                    .help("Generate a fresh code, leaving the current group")
                 }
                 Text("Other devices type this code to join the group.")
                     .font(.caption)
@@ -103,7 +106,7 @@ struct ContentView: View {
                     Text("No other devices yet")
                         .font(.headline)
                         .foregroundStyle(.secondary)
-                    Text("Tap “Add device” to share this code, or “Join group” to enter another device's code.")
+                    Text("Tap \u{201C}Add device\u{201D} to share this code, or \u{201C}Join group\u{201D} to enter another device's code.")
                         .font(.caption)
                         .foregroundStyle(.tertiary)
                         .multilineTextAlignment(.center)
@@ -114,13 +117,13 @@ struct ContentView: View {
                 List(state.peers) { peer in
                     HStack(spacing: 8) {
                         Circle()
-                            .fill(peer.online ? Color.green : Color.gray)
-                            .frame(width: 8, height: 8)
+                            .fill(Color.green)
+                            .frame(width: 10, height: 10)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(peer.deviceName).font(.body.weight(.medium))
-                            Text(peer.online ? "online" : "offline")
+                            Text("online")
                                 .font(.caption)
-                                .foregroundStyle(peer.online ? .green : .secondary)
+                                .foregroundStyle(.green)
                         }
                         Spacer()
                         Button(role: .destructive) {
@@ -129,7 +132,6 @@ struct ContentView: View {
                             Image(systemName: "person.fill.xmark")
                         }
                         .buttonStyle(.borderless)
-                        .help("Kick this device out of the group")
                     }
                     .padding(.vertical, 2)
                 }
@@ -174,22 +176,18 @@ struct ContentView: View {
         state.renameDevice(draftName)
         editingName = false
     }
-
-    private func copyToClipboard(_ text: String) {
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
-    }
 }
 
 struct InviteSheet: View {
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject var state: AppState
     let code: String
     @State private var copied = false
 
     var body: some View {
         VStack(spacing: 16) {
             Text("Add a device").font(.title3.weight(.semibold))
-            Text("On the other device, open LocalClip, tap “Join group”, and enter this code:")
+            Text("On the other device, open LocalClip, tap \u{201C}Join group\u{201D}, and enter this code:")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
@@ -199,8 +197,7 @@ struct InviteSheet: View {
                 .textSelection(.enabled)
                 .padding(.vertical, 4)
             Button {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(code, forType: .string)
+                state.copyTextLocally(code)
                 copied = true
             } label: {
                 Label(copied ? "Copied" : "Copy code", systemImage: copied ? "checkmark" : "doc.on.doc")
@@ -210,7 +207,6 @@ struct InviteSheet: View {
                 .buttonStyle(.borderless)
         }
         .padding(28)
-        .frame(width: 360)
     }
 }
 
@@ -240,6 +236,5 @@ struct JoinGroupSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 360)
     }
 }
