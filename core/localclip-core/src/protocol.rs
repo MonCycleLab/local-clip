@@ -4,7 +4,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::crypto;
 
-pub const PROTOCOL_VERSION: u32 = 1;
+/// Application protocol version. Must match exactly; there is no v1
+/// compatibility (docs/06-protocol-spec.md). Optional features inside v2 are
+/// negotiated through `Hello.capabilities` instead of bumping this.
+pub const PROTOCOL_VERSION: u32 = 2;
+
+/// `Hello.channel` for the control connection (clipboard sync, heartbeats).
+/// `"data"` is reserved for the future file channel and rejected for now.
+pub const CHANNEL_CONTROL: &str = "control";
 
 pub type DeviceId = String;
 
@@ -20,6 +27,22 @@ pub enum Message {
         /// Hex-encoded group fingerprint. Authentication is already provided by
         /// the PSK-derived session key; this field is a defense-in-depth check.
         group_fingerprint: String,
+        /// `macos` / `windows` / `linux` / `android` / `ios` / `cli`.
+        #[serde(default)]
+        platform: String,
+        /// Display / logging only; never used for compatibility decisions.
+        #[serde(default)]
+        app_version: String,
+        /// Connection purpose. Only [`CHANNEL_CONTROL`] is accepted for now.
+        #[serde(default)]
+        channel: String,
+        /// Optional features (reserved: `"latest"`, `"files"`). Empty for now.
+        #[serde(default)]
+        capabilities: Vec<String>,
+        /// Random per `Node::start`. A new value from an already-connected
+        /// device means it restarted and the old session is dead.
+        #[serde(default)]
+        instance_id: String,
     },
     /// A clipboard change originating from `source` at `timestamp_ms`.
     ClipUpdate {
@@ -34,6 +57,10 @@ pub enum Message {
     /// Application-level heartbeat. Lets a peer detect a silently-dead
     /// connection (e.g. Wi-Fi dropped without a TCP FIN) within a bounded time.
     Ping,
+    /// Any message type this build does not know (sent by a newer v2 peer).
+    /// Read loops log and ignore it instead of dropping the connection.
+    #[serde(other)]
+    Unknown,
 }
 
 /// Maximum raw image size we'll put on the wire. Sized to cover full-screen
@@ -58,6 +85,10 @@ pub enum ClipPayload {
         #[serde(with = "b64")]
         data: Vec<u8>,
     },
+    /// A payload kind this build does not know. The whole `ClipUpdate` is
+    /// ignored (not written to the clipboard, not remembered for loopback).
+    #[serde(other)]
+    Unknown,
 }
 
 impl ClipPayload {
@@ -66,6 +97,7 @@ impl ClipPayload {
         match self {
             ClipPayload::Text { text } => text.as_bytes().to_vec(),
             ClipPayload::Image { data, .. } => data.clone(),
+            ClipPayload::Unknown => Vec::new(),
         }
     }
 }
@@ -233,6 +265,33 @@ mod tests {
                 }
             }
             _ => panic!("wrong variant"),
+        }
+    }
+
+    #[test]
+    fn unknown_message_type_parses_as_unknown() {
+        let m: Message = serde_json::from_str(r#"{"type":"LatestRequest","extra":1}"#).unwrap();
+        assert!(matches!(m, Message::Unknown));
+    }
+
+    #[test]
+    fn unknown_payload_kind_parses_as_unknown() {
+        let s = r#"{"type":"ClipUpdate","source":"a","seq":1,"timestamp_ms":2,"content_hash":"00","payload":{"kind":"file","name":"x.pdf"}}"#;
+        match serde_json::from_str::<Message>(s).unwrap() {
+            Message::ClipUpdate { payload: ClipPayload::Unknown, .. } => {}
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn v1_hello_parses_with_defaults() {
+        let s = r#"{"type":"Hello","protocol_version":1,"device_id":"d","device_name":"n","group_fingerprint":"ff"}"#;
+        match serde_json::from_str::<Message>(s).unwrap() {
+            Message::Hello { protocol_version, channel, instance_id, capabilities, .. } => {
+                assert_eq!(protocol_version, 1);
+                assert!(channel.is_empty() && instance_id.is_empty() && capabilities.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
         }
     }
 

@@ -127,7 +127,7 @@
 
 冒烟脚本：
 - `scripts/smoke_two_processes.sh`（CLI ↔ CLI）
-- `scripts/smoke_macos_gui.sh`（macOS GUI ↔ CLI）
+- `scripts/smoke_macos_gui.sh`（macOS GUI ↔ CLI；v0.4.0 已删除）
 - `scripts/smoke_reconnect_kick.sh`（重连 + 踢出）
 
 ## 风险点

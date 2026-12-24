@@ -6,7 +6,7 @@
 #   - check a clip flows JVM -> CLI and CLI -> JVM
 set -uo pipefail
 
-ROOT="/Volumes/WD2T/dev/localClip"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JT="$ROOT/scripts/jnitest"
 CLI="$ROOT/core/target/release/localclip"
 TMP=$(mktemp -d)

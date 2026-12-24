@@ -6,6 +6,7 @@ license.workspace = true
 
 [dependencies]
 tokio = { workspace = true }
+tokio-util = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
@@ -20,3 +21,9 @@ mdns-sd = { workspace = true }
 hex = { workspace = true }
 bytes = { workspace = true }
 base64 = { workspace = true }
+
+[features]
+# Test builds only: `Node::add_static_peer` dials loopback peers without mDNS
+# (CI runners without multicast, plan §9 TC). Never enabled by release builds;
+# CI checks that.
+test-support = []

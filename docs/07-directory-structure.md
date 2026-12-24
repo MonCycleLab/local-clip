@@ -6,6 +6,7 @@
 localClip/
 ├── README.md
 ├── LICENSE
+├── .github/workflows/ci.yml           # CI：macOS + Windows 上跑核心测试和冒烟、桌面测试、启动检查、MSI 安装冒烟
 ├── docs/                              # 设计文档
 │   ├── 01-background.md
 │   ├── 02-requirements.md
@@ -15,6 +16,7 @@ localClip/
 │   ├── 06-protocol-spec.md
 │   ├── 07-directory-structure.md
 │   ├── 08-risks.md
+│   ├── v0.4.0/                       # v0.4.0 方案、测试记录、手动测试清单
 │   └── phases/
 │       ├── phase-1-desktop-text-sync.md
 │       ├── phase-2-images-and-gui.md
@@ -25,7 +27,6 @@ localClip/
 ├── core/                              # Rust workspace
 │   ├── Cargo.toml                     # workspace 根（成员：core/cli/ffi/jni）
 │   ├── Cargo.lock                     # 锁定，提交到 git
-│   ├── .cargo/config.toml             # Android NDK 链接器配置
 │   │
 │   ├── localclip-core/                # ★ 跨端共享的核心库 ★
 │   │   ├── Cargo.toml
@@ -44,7 +45,7 @@ localClip/
 │   │   ├── Cargo.toml
 │   │   └── src/main.rs                # 双进程跑两个 peer 互测；stdin 可发文本 / @img / @kick / @unkick
 │   │
-│   ├── localclip-ffi/                 # C ABI，给 Swift（macOS/iOS）+ Tauri Mac 预览用
+│   ├── localclip-ffi/                 # C ABI，给 Swift（iOS / LocalClipKit）用
 │   │   ├── Cargo.toml                 # crate-type = ["staticlib", "cdylib"]
 │   │   ├── include/
 │   │   │   └── localclip.h            # 手写头文件
@@ -54,46 +55,51 @@ localClip/
 │       ├── Cargo.toml                 # crate-type = ["cdylib"]
 │       └── src/lib.rs                 # Java_com_localclip_android_NativeBridge_* 函数 + logcat writer
 │
-├── desktop-windows/                   # Tauri 2 项目
-│   ├── package.json                   # @tauri-apps/cli + Svelte + Vite
-│   ├── svelte.config.js               # adapter-static (SPA in WebView)
+├── desktop/                           # ★ 桌面 App：macOS + Windows 同一套（Tauri 2，v0.4.0 起）
+│   ├── package.json                   # @tauri-apps/cli + Svelte 5 + Vite + vitest
+│   ├── svelte.config.js               # adapter-static（SPA in WebView）
 │   ├── vite.config.js
 │   ├── tsconfig.json
-│   ├── README.md                      # Windows 端 build / 验证说明
-│   ├── src/                           # Svelte 前端
+│   ├── README.md                      # 桌面端 build / 验证说明
+│   ├── static/fonts/                  # Inter / Geist Mono（OFL）
+│   ├── src/                           # Svelte 前端（状态全在 Rust，前端只渲染快照）
 │   │   ├── app.html
-│   │   └── routes/
-│   │       ├── +layout.ts
-│   │       └── +page.svelte           # 两栏 UI
+│   │   ├── routes/
+│   │   │   ├── +layout.svelte / +layout.ts
+│   │   │   └── +page.svelte           # 单路由：主面板（Joined / Empty / No network）+ 设置页 + 对话框
+│   │   └── lib/
+│   │       ├── tokens.css             # 设计系统变量：浅色 + 深色
+│   │       ├── ui.ts / ui.test.ts     # UiState 类型和纯函数（vitest）
+│   │       ├── components/            # Button / DeviceRow / ClipItem / CodeInput / Dialog / Switch / Toast …
+│   │       └── icons/
 │   └── src-tauri/                     # Rust 后端
 │       ├── Cargo.toml                 # 直接依赖 ../../core/localclip-core（同进程，无 FFI）
 │       ├── tauri.conf.json
+│       ├── Info.plist                 # macOS：本地网络用途说明、Bonjour 服务类型
 │       ├── build.rs
 │       ├── capabilities/
+│       ├── wix/firewall.wxs           # MSI 防火墙规则（Private：TCP + UDP 5353）
 │       └── src/
 │           ├── main.rs                # 入口
-│           ├── lib.rs                 # Controller + Tauri commands + 事件桥 + clipboard-master 监听
-│           └── store.rs               # JSON 配置；Windows 下 DPAPI 加密添加码
+│           ├── lib.rs                 # Controller、Tauri commands、UiState 快照、事件桥
+│           ├── group.rs               # 组成员和节点生命周期：启动、串行切换（新建 / 加入 / 重启）
+│           ├── clip.rs                # 剪贴板内容、归一化哈希、宿主侧防回写；macOS 调用包在 autorelease pool 里
+│           ├── watch.rs               # 剪贴板监听：macOS 300 ms 轮询 / Windows clipboard-master
+│           ├── perm.rs                # macOS 剪贴板权限（accessBehavior）状态机
+│           ├── netmon.rs              # 网络监视：可用 LAN 判定 + 去抖重启节点
+│           ├── recent.rs              # 最近 3 条（只在内存）
+│           ├── panel.rs               # 托盘 + 按需面板窗口（收起 60 s 后销毁）
+│           ├── store.rs               # state.json（不含添加码）
+│           └── secret.rs              # 添加码：macOS 钥匙串 / Windows DPAPI
 │
-├── desktop-macos/                     # macOS（Phase 1/2）+ iOS（Phase 4）
-│   └── LocalClipMac/                  # 现状：SPM 包，生成 .app；Phase 4 会改建为 Xcode workspace
-│       ├── Package.swift
-│       ├── Sources/
-│       │   ├── CLocalClip/            # 系统库 target：module.modulemap + localclip.h
-│       │   │   ├── module.modulemap
-│       │   │   └── localclip.h        # 从 core/localclip-ffi/include/ 复制
-│       │   └── LocalClipApp/
-│       │       ├── LocalClipApp.swift # @main
-│       │       ├── ContentView.swift
-│       │       ├── AppState.swift     # 状态机：从 NodeEvent 推动 UI、持久化
-│       │       ├── PasteboardMonitor.swift  # NSPasteboard.changeCount 轮询
-│       │       ├── LocalClipCore.swift      # 包 C ABI（OpaquePointer + nativePollEvent）
-│       │       └── Keychain.swift     # 添加码加密存储
-│       └── dist/                      # 脚本生成的 .app（gitignore）
-│
-│   （Phase 4 计划：建 LocalClip.xcworkspace，并行容纳 LocalClip-macOS / LocalClip-iOS /
-│     LocalClip-Share / LocalClipKit；同时把上面的 SPM 迁进来；
-│     Rust 编译产物升级为 vendor/localclip_core.xcframework）
+├── desktop-macos/                     # Apple 工程（XcodeGen）：iOS + 待退役的 SwiftUI Mac App
+│   ├── project.yml                    # XcodeGen spec
+│   ├── LocalClip.xcodeproj/           # 生成的工程（提交到 git）
+│   ├── LocalClipKit/                  # Swift Package：核心包装、状态机、Keychain、共享队列、SwiftUI 视图
+│   ├── LocalClipiOS/                  # iOS 主 App（UIPasteboard）
+│   ├── LocalClipShare/                # iOS Share Extension（写 App Group 队列）
+│   ├── LocalClipMac/                  # 旧 SwiftUI 菜单栏 App，已被 desktop/ 取代；按 v0.4.0 plan §8 验收通过后删除
+│   └── vendor/LocalClipCore.xcframework   # Rust 核心（build_rust_apple.sh 生成，提交到 git）
 │
 ├── mobile-android/                    # Android Studio project
 │   ├── settings.gradle.kts
@@ -117,18 +123,19 @@ localClip/
 │           │   └── xml/
 │           │       ├── accessibility_service_config.xml
 │           │       └── file_paths.xml           # FileProvider 配置（图像剪贴板用）
-│           └── jniLibs/                         # Rust 编译产物（gitignore，由脚本生成）
+│           └── jniLibs/                         # Rust 编译产物（build_android_libs.sh 生成，提交到 git）
 │               ├── arm64-v8a/liblocalclip_jni.so
 │               ├── armeabi-v7a/liblocalclip_jni.so
 │               └── x86_64/liblocalclip_jni.so
 │
 └── scripts/                           # 构建脚本 + 端到端冒烟脚本
-    ├── build_macos_app.sh             # SPM build → 组装 .app → ad-hoc 签名
-    ├── build_windows_app.bat          # Windows 上跑：npm install + tauri build → MSI
-    ├── build_android_libs.sh          # cargo 编 3 个 ABI 的 .so → 拷进 mobile-android/app/src/main/jniLibs/
+    ├── build_macos_app.sh             # 桌面 App（desktop/）的 macOS 构建 → .app + .dmg，Apple Development 签名、未公证
+    ├── build_windows_app.bat          # Windows 上跑：desktop/ 的 npm install + tauri build → MSI
+    ├── build_rust_apple.sh            # 编 LocalClipCore.xcframework → desktop-macos/vendor/
+    ├── build_android_libs.sh          # cargo 编 3 个 ABI 的 .so → 拷进 mobile-android/app/src/main/jniLibs/（NDK 位置取 ANDROID_NDK_HOME / ANDROID_HOME）
     ├── smoke_two_processes.sh         # 双 CLI 进程互通测试
-    ├── smoke_macos_gui.sh             # macOS GUI ↔ CLI 文本同步测试
-    ├── smoke_macos_image.sh           # macOS GUI ↔ CLI 图像同步测试
+    ├── smoke_lib.sh                   # 冒烟脚本共用的 bash 函数（macOS bash 3.2 / Git Bash 通用）
+    ├── smoke_v1_incompatible.sh       # v1 CLI 和 v2 CLI 同组：显示不兼容、不连接
     ├── smoke_reconnect_kick.sh        # 重连 + 踢出 + 取消踢出测试
     ├── smoke_jni_host.sh              # 用宿主 JVM 加载 JNI 库验证 Android 桥
     └── jnitest/                       # smoke_jni_host.sh 用的 Java 测试桩
@@ -143,10 +150,10 @@ localClip/
 | `docs/` | 设计文档，agent 阅读起点 |
 | `core/localclip-core/` | 共享协议 / 加密 / 发现 / 传输 / 状态机；改协议都改这里 |
 | `core/localclip-cli/` | 命令行调试工具；早期开发主战场 |
-| `core/localclip-ffi/` | C ABI，给 Swift / Tauri 用 |
+| `core/localclip-ffi/` | C ABI，给 Swift（iOS）用 |
 | `core/localclip-jni/` | JNI，给 Kotlin 用 |
-| `desktop-windows/` | Windows Tauri App |
-| `desktop-macos/LocalClipMac/` | macOS SwiftUI App（Phase 4 后会迁入 Xcode workspace 和 iOS 共存） |
+| `desktop/` | 桌面 App（macOS + Windows，Tauri 2） |
+| `desktop-macos/` | iOS App + Share Extension + LocalClipKit；`LocalClipMac/` 是待删除的旧 SwiftUI Mac App |
 | `mobile-android/` | Android App |
 | `scripts/` | 构建脚本 + 端到端冒烟脚本 |
 
@@ -154,9 +161,9 @@ localClip/
 
 | 目标 | 产物 | 输出位置 | 怎么用 |
 |---|---|---|---|
-| Windows | `localclip-tauri.exe` + `LocalClip_*.msi` | `desktop-windows/src-tauri/target/release/` | 直接拷便携 exe 或装 MSI |
-| macOS（SPM 现状） | `liblocalclip_ffi.a` + `LocalClip.app` | `core/target/{debug,release}/` + `desktop-macos/LocalClipMac/dist/` | 双击 .app |
-| macOS / iOS（Phase 4 之后） | `LocalClipCore.xcframework` | `desktop-macos/vendor/`（规划） | Xcode workspace 引入 |
+| Windows | `localclip-desktop.exe` + `LocalClip_*.msi` | `desktop/src-tauri/target/release/`（MSI 在 `bundle/msi/`） | 装 MSI |
+| macOS | `LocalClip.app` + `LocalClip_*_aarch64.dmg` | `desktop/src-tauri/target/release/bundle/{macos,dmg}/` | 打开 dmg 拖进"应用程序" |
+| iOS | `LocalClipCore.xcframework` | `desktop-macos/vendor/` | Xcode 工程引入 |
 | Android | `liblocalclip_jni.so` × 3 ABI + `app-debug.apk` | `mobile-android/app/src/main/jniLibs/<abi>/` 和 `mobile-android/app/build/outputs/apk/` | `adb install` |
 
-> **生成产物在 git 里的处理**：所有 `target/`、`.build/`、`dist/`、`build/`、`jniLibs/`、`node_modules/`、`.gradle/`、`local.properties`、`.svelte-kit/` 都已加入 `.gitignore`。仓库只追踪源码、配置、文档、脚本，总大小 ~700 KB。Clone 后用 `scripts/` 下的脚本重新生成。
+> **生成产物在 git 里的处理**：纯构建缓存（`target/`、`.build/`、`build/`、`node_modules/`、`.gradle/`、`.svelte-kit/`、`DerivedData/`）和机器特定文件（`local.properties`、`.DS_Store`）在 `.gitignore` 里。跨平台预编译产物（`desktop-macos/vendor/*.xcframework`、`mobile-android/.../jniLibs/*.so`）和生成的 `LocalClip.xcodeproj` **提交到 git**，降低 clone 后的编译门槛；改了 `core/` 要重新生成并一并提交。

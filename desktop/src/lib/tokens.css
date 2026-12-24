@@ -1,0 +1,198 @@
+/* LocalClip design tokens, from the variables of the design system
+ * (node 3:69, "LocalClip / Color" and "LocalClip / Dimension"). Colors follow
+ * the system appearance: Light in :root, Dark in the prefers-color-scheme
+ * block below. Icons carry the same Light -> Dark mapping in their own SVG.
+ * Fonts are bundled (static/fonts, OFL), never loaded from a CDN (N4.2). */
+
+@font-face {
+  font-family: "Inter";
+  font-weight: 400;
+  font-style: normal;
+  font-display: block;
+  src: url("/fonts/inter-latin-400-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Inter";
+  font-weight: 500;
+  font-style: normal;
+  font-display: block;
+  src: url("/fonts/inter-latin-500-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Inter";
+  font-weight: 600;
+  font-style: normal;
+  font-display: block;
+  src: url("/fonts/inter-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Geist Mono";
+  font-weight: 600;
+  font-style: normal;
+  font-display: block;
+  src: url("/fonts/geist-mono-latin-600-normal.woff2") format("woff2");
+}
+
+:root {
+  color-scheme: light dark;
+
+  /* Color */
+  --text-primary: #0e1a24;
+  --text-secondary: #566270;
+  --text-tertiary: #8a95a1;
+  --text-brand: #0a8f70;
+  --text-on-brand: #ffffff;
+  --text-on-inverse: #ffffff;
+  --bg-surface: #ffffff;
+  --bg-canvas: #f4f6f8;
+  --bg-subtle: #eef1f4;
+  --bg-inverse: #0e1a24;
+  --bg-brand-subtle: #e2f7f0;
+  --border-default: #e3e7eb;
+  --border-strong: #cbd2d9;
+  --brand-primary: #12b48a;
+  --brand-primary-pressed: #0b9574;
+  --brand-deep: #0b5e73;
+  --status-syncing: #12b48a;
+  --status-syncing-bg: #e2f7f0;
+  --status-paused: #c77a0a;
+  --status-paused-bg: #fff3dc;
+  --status-offline: #d93b41;
+  --status-offline-bg: #ffe8e9;
+  --platform-macos: #6e56f0;
+  --platform-macos-bg: #eeeaff;
+  --platform-windows: #1f7ae0;
+  --platform-windows-bg: #e3f0ff;
+  --platform-android: #2e9e4f;
+  --platform-android-bg: #e5f6ea;
+  --platform-ios: #e8632f;
+  --platform-ios-bg: #ffeee6;
+  --content-text: #1f7ae0;
+  --content-text-bg: #e3f0ff;
+  --content-file: #c77a0a;
+  --content-file-bg: #fff3dc;
+  --content-image: #c2408f;
+  --content-image-bg: #fde7f3;
+
+  /* Dimension */
+  --space-2: 2px;
+  --space-4: 4px;
+  --space-6: 6px;
+  --space-8: 8px;
+  --space-12: 12px;
+  --space-16: 16px;
+  --space-20: 20px;
+  --space-24: 24px;
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-full: 999px;
+
+  /* Effects */
+  --elevation-popover: 0 18px 48px 0 #08121a2e, 0 2px 6px 0 #08121a1f;
+  --elevation-card: 0 4px 12px 0 #0d1a240f, 0 1px 2px 0 #0d1a240f;
+
+  --font-sans: "Inter", -apple-system, "Segoe UI", system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, "SF Mono", Consolas, monospace;
+}
+
+/* Dark: the design's "LocalClip / Color" variables, mode Dark. Dimensions and effects have no modes. */
+@media (prefers-color-scheme: dark) {
+  :root {
+    --text-primary: #eef2f5;
+    --text-secondary: #9aa6b2;
+    --text-tertiary: #6b7884;
+    --text-brand: #3ddbb0;
+    --text-on-brand: #04201a;
+    --text-on-inverse: #0e1a24;
+    --bg-surface: #141e27;
+    --bg-canvas: #0b1218;
+    --bg-subtle: #1c2833;
+    --bg-inverse: #f4f6f8;
+    --bg-brand-subtle: #0f2e29;
+    --border-default: #24313d;
+    --border-strong: #33424f;
+    --brand-primary: #2fd3a6;
+    --brand-primary-pressed: #22b890;
+    --brand-deep: #0b5e73;
+    --status-syncing: #2fd3a6;
+    --status-syncing-bg: #0f2e29;
+    --status-paused: #f2b243;
+    --status-paused-bg: #33260f;
+    --status-offline: #ff6b70;
+    --status-offline-bg: #3a1719;
+    --platform-macos: #a594ff;
+    --platform-macos-bg: #241e45;
+    --platform-windows: #6aaeff;
+    --platform-windows-bg: #13263d;
+    --platform-android: #5ed17f;
+    --platform-android-bg: #14301d;
+    --platform-ios: #ff9466;
+    --platform-ios-bg: #3a1e12;
+    --content-text: #6aaeff;
+    --content-text-bg: #13263d;
+    --content-file: #f2b243;
+    --content-file-bg: #33260f;
+    --content-image: #f07ac0;
+    --content-image-bg: #3a1530;
+  }
+}
+
+/* Text styles (text styles of the design system). */
+.t-title { font: 600 20px/26px var(--font-sans); letter-spacing: -0.01em; }
+.t-headline { font: 600 15px/20px var(--font-sans); letter-spacing: -0.005em; }
+.t-body { font: 400 14px/20px var(--font-sans); }
+.t-body-strong { font: 500 14px/20px var(--font-sans); }
+.t-caption { font: 400 12px/16px var(--font-sans); }
+.t-caption-strong { font: 500 12px/16px var(--font-sans); }
+.t-section { font: 600 11px/14px var(--font-sans); letter-spacing: 0.04em; text-transform: uppercase; }
+.t-code-l { font: 600 32px/40px var(--font-mono); letter-spacing: 0.06em; }
+.t-code-m { font: 600 22px/28px var(--font-mono); letter-spacing: 0.06em; }
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-user-select: none;
+  user-select: none;
+  overflow: hidden;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+p {
+  margin: 0;
+}
+
+button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+button:disabled {
+  cursor: default;
+}
+button:focus-visible,
+input:focus-visible {
+  outline: 2px solid var(--brand-primary);
+  outline-offset: 1px;
+}
+
+.icon {
+  display: block;
+  flex-shrink: 0;
+}

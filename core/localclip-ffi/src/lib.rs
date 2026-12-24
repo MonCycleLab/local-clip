@@ -81,6 +81,11 @@ pub extern "C" fn lc_node_start(
             // The host re-applies its persisted blocklist via lc_node_block_device
             // right after start.
             blocked_device_ids: Vec::new(),
+            // Platform comes from the build target; the C/JNI ABI has no
+            // app-version input, so it is left empty (display-only field).
+            platform: None,
+            app_version: String::new(),
+            paused: false,
         };
 
         let (node, events) = runtime().block_on(Node::start(cfg))?;
@@ -93,17 +98,19 @@ pub extern "C" fn lc_node_start(
     result.unwrap_or(std::ptr::null_mut())
 }
 
-/// Free a node handle. The node is stopped (its background tasks are dropped
-/// when the Arc count hits zero — though the leaked mDNS daemon keeps running
-/// until the process exits, which is fine for our use).
+/// Stop and free a node handle. Blocks until the node has shut down (port
+/// released, mDNS service unregistered, background tasks ended; bounded to a
+/// few seconds), then frees it.
 #[no_mangle]
 pub extern "C" fn lc_node_free(node: *mut LcNode) {
     if node.is_null() {
         return;
     }
-    unsafe {
-        drop(Box::from_raw(node));
+    let handle = unsafe { Box::from_raw(node) };
+    if let Err(e) = runtime().block_on(handle.inner.shutdown()) {
+        tracing::warn!(error = %e, "node shutdown incomplete");
     }
+    drop(handle);
 }
 
 /// Broadcast a piece of text as a clipboard update from this device.
@@ -116,7 +123,9 @@ pub extern "C" fn lc_node_broadcast_text(node: *mut LcNode, text: *const c_char)
     let Ok(text) = c_str_to_string(text) else { return };
     let inner = node.inner.clone();
     runtime().spawn(async move {
-        inner.broadcast_text(text).await;
+        if let Err(e) = inner.broadcast_text(text).await {
+            tracing::warn!(error = %e, "text not broadcast");
+        }
     });
 }
 
@@ -142,7 +151,9 @@ pub extern "C" fn lc_node_broadcast_image(
     let bytes = unsafe { std::slice::from_raw_parts(data, data_len) }.to_vec();
     let inner = node.inner.clone();
     runtime().spawn(async move {
-        inner.broadcast_image(format, width, height, bytes).await;
+        if let Err(e) = inner.broadcast_image(format, width, height, bytes).await {
+            tracing::warn!(error = %e, "image not broadcast");
+        }
     });
 }
 

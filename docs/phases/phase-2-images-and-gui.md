@@ -1,5 +1,7 @@
 # Phase 2 — 图像同步 + macOS GUI 完整化
 
+> **v0.4.0 说明**：本 Phase 的 macOS SwiftUI 版 GUI 和菜单栏部分已被 v0.4.0 的 Tauri 桌面 App（`desktop/`，macOS 和 Windows 同一套）取代，见 `docs/v0.4.0/plan.md`。下文保留为历史记录。
+
 > **状态：✅ 主要任务已完成（图像同步、踢出/邀请、Keychain/DPAPI、在线指示等）；菜单栏驻留 + 自动更新待 Phase 4 顺手做或 Phase 5 单独做**
 
 ## 前置
@@ -74,8 +76,8 @@ HTML / RTF 在四端剪贴板格式差异大，复杂度高、收益小。暂不
 - [x] 添加码加密保存在 Keychain（macOS） / DPAPI 加密的 JSON（Windows）
 
 冒烟脚本：
-- `scripts/smoke_macos_gui.sh`（文本）
-- `scripts/smoke_macos_image.sh`（图像）
+- `scripts/smoke_macos_gui.sh`（文本；v0.4.0 已删除）
+- `scripts/smoke_macos_image.sh`（图像；v0.4.0 已删除）
 - `scripts/smoke_reconnect_kick.sh`（重连 + 踢出 + 取消踢出）
 
 ## 完成定义

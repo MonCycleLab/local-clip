@@ -15,6 +15,7 @@ struct PeerJson<'a> {
     device_id: &'a str,
     device_name: &'a str,
     online: bool,
+    platform: &'a str,
 }
 
 #[derive(Serialize)]
@@ -23,20 +24,42 @@ enum EventJson<'a> {
     PeerOnline {
         device_id: &'a str,
         device_name: &'a str,
+        platform: &'a str,
     },
     PeerOffline {
         device_id: &'a str,
+    },
+    PeerIncompatible {
+        device_id: Option<&'a str>,
+        device_name: Option<&'a str>,
+        version: u32,
+    },
+    PeerIncompatibleGone {
+        device_id: &'a str,
+    },
+    /// A clip whose payload kind this build doesn't know (never emitted by
+    /// the node today; kept so the encoding stays total).
+    ClipReceivedUnknown {
+        from: &'a str,
+        from_name: &'a str,
+        timestamp_ms: u64,
+        seq: u64,
+        content_hash: &'a str,
     },
     ClipReceivedText {
         from: &'a str,
         from_name: &'a str,
         timestamp_ms: u64,
+        seq: u64,
+        content_hash: &'a str,
         text: &'a str,
     },
     ClipReceivedImage {
         from: &'a str,
         from_name: &'a str,
         timestamp_ms: u64,
+        seq: u64,
+        content_hash: &'a str,
         format: &'a str,
         width: u32,
         height: u32,
@@ -51,18 +74,29 @@ pub fn event_to_json(evt: &NodeEvent) -> String {
         NodeEvent::PeerOnline(p) => EventJson::PeerOnline {
             device_id: &p.device_id,
             device_name: &p.device_name,
+            platform: &p.platform,
         },
         NodeEvent::PeerOffline { device_id } => EventJson::PeerOffline { device_id },
+        NodeEvent::PeerIncompatible { device_id, device_name, version } => EventJson::PeerIncompatible {
+            device_id: device_id.as_deref(),
+            device_name: device_name.as_deref(),
+            version: *version,
+        },
+        NodeEvent::PeerIncompatibleGone { device_id } => EventJson::PeerIncompatibleGone { device_id },
         NodeEvent::ClipReceived {
             from,
             from_name,
             timestamp_ms,
+            seq,
+            content_hash,
             payload,
         } => match payload {
             ClipPayload::Text { text } => EventJson::ClipReceivedText {
                 from,
                 from_name,
                 timestamp_ms: *timestamp_ms,
+                seq: *seq,
+                content_hash,
                 text,
             },
             ClipPayload::Image {
@@ -74,10 +108,19 @@ pub fn event_to_json(evt: &NodeEvent) -> String {
                 from,
                 from_name,
                 timestamp_ms: *timestamp_ms,
+                seq: *seq,
+                content_hash,
                 format,
                 width: *width,
                 height: *height,
                 data_b64: STANDARD.encode(data),
+            },
+            ClipPayload::Unknown => EventJson::ClipReceivedUnknown {
+                from,
+                from_name,
+                timestamp_ms: *timestamp_ms,
+                seq: *seq,
+                content_hash,
             },
         },
     };
@@ -92,6 +135,7 @@ pub fn peers_to_json(peers: &[PeerInfo]) -> String {
             device_id: &p.device_id,
             device_name: &p.device_name,
             online: p.online,
+            platform: &p.platform,
         })
         .collect();
     serde_json::to_string(&arr).unwrap_or_else(|_| "[]".to_string())

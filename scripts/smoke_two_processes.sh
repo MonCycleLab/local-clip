@@ -1,103 +1,48 @@
 #!/usr/bin/env bash
-# Two-process CLI smoke test:
-#   - Spawn node A (generates a fresh group code)
-#   - Spawn node B (joins via that code)
-#   - Send a line through A's stdin
-#   - Verify B's stdout shows the propagated clip
-#
-# Uses bash "<>" (open for read+write) so opening the FIFO write side never
-# blocks waiting for the reader.
+# Two-process CLI smoke test (protocol v2):
+#   - Start nodes A and B in the same (fresh, random) group
+#   - Each sees the other online
+#   - A line typed into A reaches B, and the reverse
+#   - B with --paused: online, but neither sends nor applies
+#   - A clean exit (stdin closed) takes the peer offline at once
 set -uo pipefail
+. "$(dirname "$0")/smoke_lib.sh"
+require_cli
 
-BIN="/Volumes/WD2T/dev/localClip/core/target/release/localclip"
-TMP=$(mktemp -d)
-A_PID=""
-B_PID=""
-cleanup() {
-  [ -n "$A_PID" ] && kill "$A_PID" 2>/dev/null
-  [ -n "$B_PID" ] && kill "$B_PID" 2>/dev/null
-  wait 2>/dev/null
-  rm -rf "$TMP"
-}
-trap cleanup EXIT
+CODE=$(new_code)   # never echoed
 
-mkfifo "$TMP/a_in" "$TMP/b_in"
-A_OUT="$TMP/a_out"
-B_OUT="$TMP/b_out"
+B_PORT=51741; C_PORT=51742   # fixed so loopback mode can --peer them
+# shellcheck disable=SC2046
+start_node A "$CLI" serve --name laptop --code "$CODE" $(peer_args "$B_PORT" "$C_PORT"); A_PID=$NODE_PID
+start_node B "$CLI" serve --name desktop --code "$CODE" --port "$B_PORT"; B_PID=$NODE_PID
 
-# Open both ends of the FIFO so writes never block and the child's read end
-# stays open across our writes.
-exec 3<>"$TMP/a_in"
-exec 4<>"$TMP/b_in"
+echo "[smoke] waiting for A and B to see each other..."
+wait_for A '\[peer online\] desktop' 15 || fail "A never saw B online" A B
+wait_for B '\[peer online\] laptop' 15 || fail "B never saw A online" A B
 
-# Start node A (auto-generates the group code).
-"$BIN" serve --name laptop <&3 >"$A_OUT" 2>&1 &
-A_PID=$!
+P1="hello-from-A-$(date +%s)"
+send A "$P1"
+wait_for_fixed B "$P1" 10 || fail "B never received the forward clip" A B
+echo "[smoke] forward: OK"
 
-# Wait for A to print its generated code.
-echo "[smoke] waiting for A to publish its group code..."
-CODE=""
-for _ in $(seq 1 40); do
-  CODE=$(grep -E '^>> generated group code: ' "$A_OUT" 2>/dev/null | awk '{print $5}' | head -1)
-  if [ -n "$CODE" ]; then break; fi
-  sleep 0.2
-done
-if [ -z "$CODE" ]; then
-  echo "[smoke] FAIL: never saw A's group code"
-  cat "$A_OUT"
-  exit 1
-fi
-echo "[smoke] got code: $CODE"
+P2="hello-from-B-$(date +%s)"
+send B "$P2"
+wait_for_fixed A "$P2" 10 || fail "A never received the reverse clip" A B
+echo "[smoke] reverse: OK"
 
-# Start node B with that code.
-"$BIN" serve --name desktop --code "$CODE" <&4 >"$B_OUT" 2>&1 &
-B_PID=$!
+# Restart B paused: it must come back online but block both directions.
+stop_node B "$B_PID"
+wait_for A '\[peer offline\] ' 5 || fail "A did not see B leave within 5s of a clean exit" A B
+echo "[smoke] clean exit -> offline: OK"
+start_node C "$CLI" serve --name paused --code "$CODE" --port "$C_PORT" --paused; C_PID=$NODE_PID
+wait_for A '\[peer online\] paused' 15 || fail "A never saw paused C online" A C
+P3="to-paused-$(date +%s)"
+send A "$P3"
+P4="from-paused-$(date +%s)"
+send C "$P4"
+sleep 3
+grep -Fq "$P3" "$(out C)" && fail "paused C applied a clip" A C
+grep -Fq "$P4" "$(out A)" && fail "paused C sent a clip" A C
+echo "[smoke] --paused blocks both directions: OK"
 
-# Wait for A to see B online.
-echo "[smoke] waiting for A to see B online..."
-for _ in $(seq 1 75); do
-  if grep -q '\[peer online\] desktop' "$A_OUT"; then break; fi
-  sleep 0.2
-done
-if ! grep -q '\[peer online\] desktop' "$A_OUT"; then
-  echo "[smoke] FAIL: A never saw B online"
-  echo "--- A output ---"; cat "$A_OUT"
-  echo "--- B output ---"; cat "$B_OUT"
-  exit 1
-fi
-
-# Send a clip from A.
-PAYLOAD="hello-from-A-$(date +%s)"
-echo "[smoke] sending forward: $PAYLOAD"
-printf '%s\n' "$PAYLOAD" >&3
-
-echo "[smoke] waiting for B to receive..."
-for _ in $(seq 1 50); do
-  if grep -Fq "$PAYLOAD" "$B_OUT"; then break; fi
-  sleep 0.2
-done
-if ! grep -Fq "$PAYLOAD" "$B_OUT"; then
-  echo "[smoke] FAIL: B never received the forward clip"
-  echo "--- A output ---"; cat "$A_OUT"
-  echo "--- B output ---"; cat "$B_OUT"
-  exit 1
-fi
-
-# Reverse direction.
-PAYLOAD2="hello-from-B-$(date +%s)"
-echo "[smoke] sending reverse: $PAYLOAD2"
-printf '%s\n' "$PAYLOAD2" >&4
-for _ in $(seq 1 50); do
-  if grep -Fq "$PAYLOAD2" "$A_OUT"; then break; fi
-  sleep 0.2
-done
-if ! grep -Fq "$PAYLOAD2" "$A_OUT"; then
-  echo "[smoke] FAIL: A never received reverse clip"
-  echo "--- A output ---"; cat "$A_OUT"
-  echo "--- B output ---"; cat "$B_OUT"
-  exit 1
-fi
-
-echo "[smoke] PASS — both directions propagated"
-echo "--- A output (tail) ---"; tail -10 "$A_OUT"
-echo "--- B output (tail) ---"; tail -10 "$B_OUT"
+echo "[smoke] PASS — both directions, clean exit, --paused"

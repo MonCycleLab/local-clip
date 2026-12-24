@@ -14,7 +14,7 @@
 # `import CLocalClip`.
 set -euo pipefail
 
-ROOT="/Volumes/WD2T/dev/localClip"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CORE="$ROOT/core"
 OUT="$ROOT/desktop-macos/vendor"
 XCF="$OUT/LocalClipCore.xcframework"

@@ -78,19 +78,23 @@ pub fn fingerprint_hex(fp: &GroupFingerprint) -> String {
     hex::encode(fp)
 }
 
+/// Connection id (plan D36): the two handshake nonces, smaller first, as
+/// 32 bytes. Both ends compute the same value, and it is the HKDF salt of
+/// the session key. The nonces travel in clear, so exposing it costs nothing.
+pub fn conn_id(nonce_a: &[u8; 16], nonce_b: &[u8; 16]) -> [u8; 32] {
+    let (first, second) = if nonce_a <= nonce_b { (nonce_a, nonce_b) } else { (nonce_b, nonce_a) };
+    let mut id = [0u8; 32];
+    id[..16].copy_from_slice(first);
+    id[16..].copy_from_slice(second);
+    id
+}
+
 /// Derive a per-connection session key from PSK and both peers' handshake nonces.
 ///
 /// Nonces are sorted before mixing so both peers derive the same key regardless
 /// of who initiated the connection.
 pub fn derive_session_key(psk: &Psk, nonce_a: &[u8; 16], nonce_b: &[u8; 16]) -> SessionKey {
-    let (first, second) = if nonce_a <= nonce_b {
-        (nonce_a, nonce_b)
-    } else {
-        (nonce_b, nonce_a)
-    };
-    let mut salt = [0u8; 32];
-    salt[..16].copy_from_slice(first);
-    salt[16..].copy_from_slice(second);
+    let salt = conn_id(nonce_a, nonce_b);
     let hk = Hkdf::<Sha256>::new(Some(&salt), psk);
     let mut key: SessionKey = [0u8; 32];
     hk.expand(b"session-v1", &mut key).expect("32 bytes is valid HKDF length");

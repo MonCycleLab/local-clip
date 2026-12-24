@@ -8,6 +8,11 @@ license.workspace = true
 name = "localclip"
 path = "src/main.rs"
 
+[features]
+# Adds `serve --peer <addr>` (loopback dial without mDNS) for CI smoke tests.
+# Never enabled for release builds.
+test-support = ["localclip-core/test-support"]
+
 [dependencies]
 localclip-core = { path = "../localclip-core" }
 tokio = { workspace = true }

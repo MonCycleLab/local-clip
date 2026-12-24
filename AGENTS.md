@@ -138,13 +138,15 @@ cd core && cargo test --test two_node -- --ignored --nocapture
 # CLI 调试对端（验证任意端同步用；code 换成对端打印的 6 位码）
 cd core && cargo run --release --bin localclip -- serve --name mac-cli --code 427315
 
+# macOS 桌面 App（Tauri，desktop/；出 .app + .dmg）
+./scripts/build_macos_app.sh
+
 # Windows（在 Windows 机器上跑，出 MSI）
 scripts\build_windows_app.bat
 
 # Apple：生成工程 + 建 xcframework + 构建
 cd desktop-macos && xcodegen generate
 ./scripts/build_rust_apple.sh                                   # 改了 Rust 核心后要重跑并重新提交 vendor/xcframework
-xcodebuild -project desktop-macos/LocalClip.xcodeproj -scheme LocalClipMac  -destination 'platform=macOS' build
 xcodebuild -project desktop-macos/LocalClip.xcodeproj -scheme LocalClipiOS -destination 'platform=iOS Simulator,name=iPhone 16 Pro' build
 xcrun simctl boot "iPhone 16 Pro"; open -a Simulator
 xcrun simctl install booted <LocalClip.app 路径>; xcrun simctl launch --console-pty booted com.localclip.ios
@@ -154,7 +156,7 @@ xcrun simctl install booted <LocalClip.app 路径>; xcrun simctl launch --consol
 cd mobile-android && gradle :app:assembleDebug
 ```
 
-> ⚠️ `scripts/build_macos_app.sh` 和 `scripts/smoke_macos_gui.sh` 是 Phase 4 之前的旧 SPM 路径，已随 Xcode 迁移过时；macOS 现用 `xcodebuild -scheme LocalClipMac`。需要时更新这两个脚本。
+> ⚠️ `scripts/build_macos_app.sh` 已在 v0.4.0 重写为 Tauri 构建脚本（`desktop/`）；`scripts/smoke_macos_gui.sh` 和 `smoke_macos_image.sh` 在 T11 删除。
 
 环境基线：Rust 1.95+ / Node 22+ / Xcode 16+（iOS 18 SDK）/ Android NDK 26 + SDK 34 / Kotlin 2.0 / Tauri 2 / xcodegen。Apple Rust targets：aarch64-apple-darwin、x86_64-apple-darwin、aarch64-apple-ios、aarch64-apple-ios-sim、x86_64-apple-ios。
 
