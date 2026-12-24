@@ -38,16 +38,17 @@
 | M9 | 手机的存储格式和桌面一致：安全存储里放 `{"v":1,"code":"…","group_id":"…"}`，配置文件里只有随机 `group_id`，不存组指纹 | v0.4.0 D31 |
 | M10 | 桌面升级到 v0.5.0：声明 `"latest"`、记录「当前这一条」并回答 `LatestRequest`；被防回写跳过的读回不更新「当前这一条」 | 手机能拉取的前提；§8 |
 | M11 | 加入组后的**第一次**前台同步只收不发：手机加入前剪贴板里原有的内容不会发给组里 | 避免把加入前复制的私人内容意外发出（§5.3） |
+| M13 | 和核心的接口保持手写 C ABI（`localclip-ffi`）和手写 JNI（`localclip-jni`），只按 §4.5 增加函数，C 头文件只加不改 | 仓库约定（AGENTS.md「关键技术决策」排除了 UniFFI）；现有 xcframework、jniLibs 和桌面都按手写接口工作 |
+| M14 | 桌面也跳过敏感内容：macOS 认 `org.nspasteboard.ConcealedType` 和 `org.nspasteboard.TransientType`；Windows 认 `ExcludeClipboardContentFromMonitorProcessing`，以及 `CanIncludeInClipboardHistory` 值为 0 这类标记。桌面不做手动发送入口，只跳过并记 debug 日志 | 密码管理器复制的密码不应同步给全组；和手机规则一致（§8） |
+| M15 | v0.5.0 不出 TestFlight 包：iPhone 用开发证书经 Xcode 安装到真机，真机部分在手动测试清单里验证。TestFlight 到公开发布时再定 | 本版本以自动化测试和真机手动测试为准 |
 | M12 | 手机推送前先等组内设备连上：已知设备全部在线，或者最多等 3 秒；然后取最新一条，最多等 1.5 秒 | 手机在线时间短、没有转发，没连上的设备收不到（v0.4.0 方案 §3.7 M3） |
 
-### 1.2 未决（需要确认后才能开工的部分已标出）
+### 1.2 未决
 
 | # | 问题 | 选项和建议 | 影响 |
 |---|---|---|---|
-| U1 | 手机界面用什么做 | **A. 两套原生界面**（iOS SwiftUI、Android Jetpack Compose），同步逻辑放 Rust 核心（M3）。**B. Compose Multiplatform 一套界面**，先花 2–3 天做 iPhone 小样，不行退回 A。**建议 A**，理由见 §9.1。选 B 时按 §9.2 做小样，通过标准写在那里 | T7、T9 的做法和估时；T1–T5 不受影响，可以先开工 |
-| U2 | 和核心的接口用手写 C ABI / JNI，还是改 UniFFI | 仓库约定是手写（AGENTS.md「关键技术决策」明确排除了 UniFFI），现有 xcframework、jniLibs、桌面都按手写接口工作。**建议保持手写**，只按 §4.5 增加几个函数。改 UniFFI 要重写两端绑定，并改 AGENTS.md 的决定 | T4 |
-| U3 | 桌面要不要也跳过敏感内容 | 需求只写了手机。桌面现在会把密码管理器复制的密码同步给全组。**建议桌面也做**：macOS 看 `org.nspasteboard.ConcealedType` / `TransientType`，Windows 看 `ExcludeClipboardContentFromMonitorProcessing`、`CanIncludeInClipboardHistory=0` 这几种格式，约 0.5 天；桌面不做手动发送入口，只跳过并记日志 | T5 |
-| U4 | TestFlight 的前提 | 上传 TestFlight 需要付费的 Apple Developer Program 账号和发布证书，并在 App Store Connect 里建 App 记录。需要确认账号情况；没有的话 iPhone 先用开发证书装到真机 | T11 |
+| U1 | 手机界面用什么做 | **A. 两套原生界面**（iOS SwiftUI、Android Jetpack Compose），同步逻辑放 Rust 核心（M3）。**B. Compose Multiplatform 一套界面**，先花 2–3 天做 iPhone 小样，不行退回 A。**建议 A**，理由见 §9.1。选 B 时按 §9.2 做小样，通过标准写在那里 | T7、T9 的做法和估时；T1–T5 不受影响，可以先开工；U1 确定前 T6–T9 不开始 |
+U2（接口）、U3（桌面敏感内容）、U4（TestFlight）已分别由 M13、M14、M15 关闭。
 
 ---
 
@@ -330,7 +331,7 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 - 版本号 0.5.0；核心升级后自动声明 `latest`。
 - `set_latest` 的调用点：本机复制广播成功后；收到的内容写入剪贴板成功后。被归一化哈希防回写跳过的读回不调用（D27）。
 - 设备列表、最近列表和组卡片的平台头像增加 iOS 和 Android（按设计系统）。
-- （U3 选是时）读到剪贴板变化后先看敏感类型，敏感就不广播、不进最近列表，只记 debug 日志。
+- 敏感内容（M14）：读到剪贴板变化后先看敏感类型，敏感就不广播、不进最近列表，只记 debug 日志。
 - 回答 `LatestRequest` 不需要读剪贴板，所以 macOS 的剪贴板权限状态不影响回答。
 
 ---
@@ -383,7 +384,7 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 
 ### 10.3 手动测试清单（真机，最后统一做）
 T12 时整理成勾选表，每项写清操作和通过标准：
-- iPhone：TestFlight（或开发证书）安装；首次本地网络权限弹框、拒绝后的提示和恢复；「允许粘贴」询问 / 拒绝 / 允许三种设置下的行为；`changeCount` 没变时不弹框；查剪贴板类型不弹框；用密码管理器复制后显示已跳过敏感内容；两边都变时的二选一；不在 Wi‑Fi 时的提示；重启手机后回到原组。
+- iPhone：用开发证书经 Xcode 安装；首次本地网络权限弹框、拒绝后的提示和恢复；「允许粘贴」询问 / 拒绝 / 允许三种设置下的行为；`changeCount` 没变时不弹框；查剪贴板类型不弹框；用密码管理器复制后显示已跳过敏感内容；两边都变时的二选一；不在 Wi‑Fi 时的提示；重启手机后回到原组。
 - Android：APK 安装；不申请无障碍权限、没有常驻通知；Android 12+ 读剪贴板时的系统提示只在剪贴板变了时出现；密码管理器复制后跳过；图片写入后能在其他 App 里粘贴；两边都变按时间取新；退到后台后不再联网；重启手机后回到原组。
 - 四个平台一起：Mac、Windows、iPhone、Android 在同一 Wi‑Fi 加入同一组，文字和图片两两互传；手机打开 App 能拉到电脑刚复制的内容；手机上复制后打开 App，电脑能直接粘贴；设计稿截图对比（手机各状态）。
 
@@ -400,16 +401,16 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | T2 | 核心：`sync::decide` 和表格单测 | 全部组合覆盖 | 1 |
 | T3 | 核心：`DiscoveryBackend` 抽象、iOS `dnssd` 后端、`DiscoveryDenied` | 其他平台行为不变（两节点 e2e 照过）；iOS 目标编译；T0 的模拟器验证复跑 | 1.5 |
 | T4 | FFI、JNI、embed JSON、CLI（§4.5、§4.6） | 头文件只加不改；CLI `@latest` 回环 | 1 |
-| T5 | 桌面 v0.5.0（§8）；U3 选是时加敏感跳过 | 桌面全部测试；CLI 对桌面 `@latest` | 1 |
+| T5 | 桌面 v0.5.0（§8），含敏感跳过（M14） | 桌面全部测试；CLI 对桌面 `@latest` | 1 |
 | T6 | Android：清理、存储、生命周期、剪贴板实现、前台同步编排 | 单元测试；模拟器测试 | 2 |
 | T7 | Android 界面（按设计稿） | 模拟器界面测试；截图进手动清单 | 2.5 |
 | T8 | iOS：存储、生命周期、剪贴板实现、只收不发推断、网络和权限状态、前台同步编排 | 本机模拟器单元测试 | 2 |
 | T9 | iOS 界面和首次引导（按设计稿） | 本机模拟器界面测试 | 2.5 |
 | T10 | CI：Android 任务（单测、模拟器、APK）、macOS 任务加 iOS 目标编译；本机 iOS 测试脚本（含 `simctl shutdown`） | CI 全绿；脚本跑完没有留下运行中的模拟器 | 1 |
-| T11 | 打包：APK；iPhone 归档上传 TestFlight（U4） | APK artifact；TestFlight 构建（或开发证书包） | 1 |
+| T11 | 打包：APK；iPhone 用开发证书构建，写清经 Xcode 安装到真机的步骤（M15） | APK artifact；能装到真机的开发构建 | 0.5 |
 | T12 | 文档同步（§12）；重新生成 xcframework 和 jniLibs 并提交；整理手动测试清单 | 文档和代码一致；清单交付 | 1 |
 
-合计约 **19.5 天**（按 U1 选 A）。T1–T5 只涉及 Rust 和桌面，不依赖 U1，可以先开工；T6–T9 等 U1 定了再开始。
+合计约 **19 天**（按 U1 选 A）。T1–T5 只涉及 Rust 和桌面，不依赖 U1，可以先开工；T6–T9 等 U1 定了再开始。
 
 ---
 
@@ -429,7 +430,6 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 **AGENTS.md 里和本方案冲突的地方**（项目规则文件，本方案不改，列出来等确认后再处理）：
 - 「各端技术框架」表：Android 行的剪贴板入口写的是 AccessibilityService、加密存储写的是 EncryptedSharedPreferences；iOS 行的剪贴板入口。
 - 「进度概览」里关于 Android 前台服务的技术债说明（v0.5.0 解决）。
-- 如果 U2 改用 UniFFI，「关键技术决策」里 FFI 一行。
 
 ---
 
@@ -444,7 +444,6 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | 手机没有转发，推送时没连上的设备收不到 | 有设备漏收 | 等设备到齐（M12）；胶囊显示实际发出的设备数 |
 | Android 后续版本加入本地网络权限 | 发现失败 | targetSdk 35 不受影响；升级 targetSdk 时跟进 |
 | Android 12+ 读剪贴板的系统提示 | 每次本机有新复制、打开 App 时出现一次 | 只在描述时间戳变了时才读；在 03 文档里说明这是系统行为 |
-| TestFlight 账号条件不满足（U4） | iPhone 发布方式变化 | 先用开发证书装真机 |
 | 混用 v0.4.0 桌面 | 拉不到那台桌面之前的内容 | §3.5；桌面一起升级到 v0.5.0 |
 
 ---
