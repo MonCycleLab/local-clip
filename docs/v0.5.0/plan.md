@@ -11,7 +11,7 @@
 
 **约束**：
 - 协议保持 v2，不升主版本。新能力用 `Hello.capabilities` 协商（v0.4.0 方案 §3.3）。
-- Rust 核心是唯一的协议实现，手机和桌面共用。和核心的接口沿用仓库约定：手写 C ABI（`localclip-ffi`）和手写 JNI（`localclip-jni`），见 §1.2 U2。
+- Rust 核心是唯一的协议实现，手机和桌面共用。和核心的接口沿用仓库约定：手写 C ABI（`localclip-ffi`）和手写 JNI（`localclip-jni`），见 M13。
 - 组码只放系统安全存储；配置文件和日志里不出现组码，也不出现组指纹（v0.4.0 D31）。
 - 不出网：不发任何外网请求，字体和图标打进包里。
 - 威胁模型不变：友好的小型局域网。
@@ -59,7 +59,7 @@ core/localclip-core      LatestRequest/Reply、LatestStore、sync::decide、等�
 core/localclip-ffi       新增函数（§4.5），C 头文件只加不改
 core/localclip-jni       同上
 core/localclip-cli       回答 LatestRequest；新增 @latest 命令；测试对端用
-desktop/                 v0.5.0：声明 latest、记录当前这一条、显示手机设备；（U3）跳过敏感内容
+desktop/                 v0.5.0：声明 latest、记录当前这一条、显示手机设备；跳过敏感内容（M14）
 mobile-android/          重写：去掉无障碍和前台服务；新存储；前台同步；界面按设计稿
 desktop-macos/LocalClipiOS + LocalClipKit   重写 iOS App：前台同步、权限和网络状态、界面按设计稿
 .github/workflows/       新增 Android 任务（单测、模拟器测试、出 APK）；macOS 任务加 iOS 目标编译
@@ -192,7 +192,7 @@ pub enum Decision {
 - macOS 桌面继续用 `mdns-sd`，不变。
 - 退路：如果 T0 发现 `dns_sd` 在 Rust 里接入困难，改为 Swift 侧用 `NWBrowser` 发现、用现有的 `add_static_peer` 把地址交给核心（只加一个正式的 FFI 入口），广告用 `NetService`。
 
-### 4.5 FFI 和 JNI（U2 按「保持手写」写）
+### 4.5 FFI 和 JNI（M13）
 C 头文件只新增，不改已有函数：
 
 ```c
