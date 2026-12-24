@@ -1,7 +1,7 @@
 # LocalClip v0.5.0 技术方案：手机端（iOS + Android）文字和图片同步
 
 > 状态：**草稿，待复核**。需求和验收标准见 [prd.md](prd.md)；本文只讲怎么做。
-> 基线：`main`（含 v0.4.0：协议 v2、`instance_id`、桌面 Tauri 应用）。v0.4.0 的方案见 `docs/v0.4.0/plan.md`，本文沿用其中的决定编号（D1–D35），新决定从 M1 开始编号。
+> 基线：v0.4.0 合入后的 `main`（协议 v2、`instance_id`、桌面 Tauri 应用）。本分支在 v0.4.0 合入后变基到 `main`；所有代码任务（T1 起）都在变基之后、以含 v0.4.0 的代码为基础开始。v0.4.0 的方案见 `docs/v0.4.0/plan.md`，本文沿用其中的决定编号（D1–D35），新决定从 M1 开始编号。
 
 ---
 
@@ -28,26 +28,28 @@
 | # | 决定 | 依据 |
 |---|---|---|
 | M1 | 手机不做后台同步。App 回到前台时执行一次「前台同步」（§5），在前台期间实时收发；退到后台时关闭节点 | 两个系统都不允许普通 App 在后台持续读剪贴板；后台常驻网络在 iOS 上不可行 |
-| M2 | 新增 `LatestRequest` / `LatestReply`，用 capability `"latest"` 协商；回复里用「多久以前进入剪贴板」（`age_ms`）代替绝对时间，不受设备时钟差影响 | v0.4.0 方案 §3.7 已定方向；§3 |
-| M3 | 「收还是发」的判断写成核心里的纯函数 `sync::decide`，两个手机 App 共用，表格化单测覆盖全部组合 | 规则只写一次，两端行为一致（§4.3） |
+| M2 | 新增「取最新一条」：先取摘要（`LatestRequest` / `LatestReply`），选定后只向一台设备取内容（`LatestFetch` / `LatestContent`），用 capability `"latest"` 协商；摘要里用原始复制距今多久（`age_ms`）代替绝对时间 | 不受设备时钟差影响；多台设备不会同时回整张图（§3） |
+| M3 | 「收还是发」的判断写成核心里的纯函数 `sync::decide`，只吃元数据，两个手机 App 共用，表格化单测覆盖全部组合；同一轮前台同步只有一个写入裁决，实时收到的内容先缓冲进同一次判断 | 规则只写一次，两端行为一致；避免实时消息覆盖还没发出的手机内容（§4.5、§5.3） |
 | M4 | 手机读剪贴板的前提是「自上次同步后变过」：iPhone 看 `changeCount`，Android 看 `ClipDescription` 的时间戳。没变就不读内容 | iPhone 读内容可能弹「允许粘贴」；Android 12+ 读内容会弹系统提示 |
-| M5 | 敏感内容不自动发：iPhone 看剪贴板类型里有没有 `org.nspasteboard.ConcealedType` / `TransientType`；Android 看 `ClipDescription` 的 `EXTRA_IS_SENSITIVE`（API 33+）。跳过后可以手动发送这一条 | 设计稿「已跳过敏感内容」状态；§5.4 |
+| M5 | 敏感内容不自动发：iPhone 看剪贴板类型里有没有 `org.nspasteboard.ConcealedType` / `TransientType`；Android 看 `ClipDescription` extras 里的 `android.content.extra.IS_SENSITIVE`（用字符串键，任何 API 级别都读）。分类失败按敏感处理。手动发送带 `sensitive` 标记，接收方不保存、不转交 | 设计稿「已跳过敏感内容」状态；§5.5 |
 | M6 | iPhone 读内容被拒（用户在系统设置里选了「拒绝」，或在弹框里拒绝）时，本次会话进入「只收不发」，并显示去系统设置的入口 | 设计稿「只收不发」状态；iOS 没有查询这项设置的接口，只能从读取结果推断（§6.3） |
 | M7 | iOS 的局域网发现改用系统的 mDNSResponder（`dns_sd` C 接口），在 Rust 核心里加一个只在 iOS 上编译的发现后端；其他平台继续用 `mdns-sd` | iOS 上自己收发组播需要额外的组播权限（要向苹果申请）；走系统 Bonjour 只需要本地网络权限和 `NSBonjourServices` 声明（§4.4） |
 | M8 | Android 去掉无障碍服务和前台服务，`targetSdk` 升到 35；组码改用 Android Keystore 加密后存文件，不再用 `androidx.security:security-crypto`（已停止维护） | 需求「不用无障碍权限」；§7 |
 | M9 | 手机的存储格式和桌面一致：安全存储里放 `{"v":1,"code":"…","group_id":"…"}`，配置文件里只有随机 `group_id`，不存组指纹 | v0.4.0 D31 |
-| M10 | 桌面升级到 v0.5.0：声明 `"latest"`、记录「当前这一条」并回答 `LatestRequest`；被防回写跳过的读回不更新「当前这一条」 | 手机能拉取的前提；§8 |
-| M11 | 加入组后的**第一次**前台同步只收不发：手机加入前剪贴板里原有的内容不会发给组里 | 避免把加入前复制的私人内容意外发出（§5.3） |
-| M13 | 和核心的接口保持手写 C ABI（`localclip-ffi`）和手写 JNI（`localclip-jni`），只按 §4.5 增加函数，C 头文件只加不改 | 仓库约定（AGENTS.md「关键技术决策」排除了 UniFFI）；现有 xcframework、jniLibs 和桌面都按手写接口工作 |
+| M10 | 桌面升级到 v0.5.0：声明 `"latest"` 和 `"sensitive"`，记录「当前这一条」（含原始来源、版本和复制时刻）并回答拉取；16 MiB 以上的图片在被拉取时现读剪贴板 | 手机能拉取的前提；§3.3、§8 |
+| M11 | 入组前手机剪贴板里的内容不会发给组里：入组时记下剪贴板标记，标记没变就不发 | 避免把加入前复制的私人内容意外发出（§5.4） |
+| M12 | 手机回到前台后，发现、连接、取摘要共用一个截止时间（2.5 秒）；对端一上线就请求，已知设备离线直接跳过；手机发现同组对端后总是主动拨号（`dial_all`） | 满足「3 秒内」；手机 ID 排在桌面之后时不用等桌面的重连扫描（§4.2、§4.3） |
+| M13 | 和核心的接口保持手写 C ABI（`localclip-ffi`）和手写 JNI（`localclip-jni`），只按 §4.7 增加函数，C 头文件只加不改 | 仓库约定（AGENTS.md「关键技术决策」排除了 UniFFI）；现有 xcframework、jniLibs 和桌面都按手写接口工作 |
 | M14 | 桌面也跳过敏感内容：macOS 认 `org.nspasteboard.ConcealedType` 和 `org.nspasteboard.TransientType`；Windows 认 `ExcludeClipboardContentFromMonitorProcessing`，以及 `CanIncludeInClipboardHistory` 值为 0 这类标记。桌面不做手动发送入口，只跳过并记 debug 日志 | 密码管理器复制的密码不应同步给全组；和手机规则一致（§8） |
 | M15 | v0.5.0 不出 TestFlight 包：iPhone 用开发证书经 Xcode 安装到真机，真机部分在手动测试清单里验证。TestFlight 到公开发布时再定 | 本版本以自动化测试和真机手动测试为准 |
-| M12 | 手机推送前先等组内设备连上：已知设备全部在线，或者最多等 3 秒；然后取最新一条，最多等 1.5 秒 | 手机在线时间短、没有转发，没连上的设备收不到（v0.4.0 方案 §3.7 M3） |
 
 ### 1.2 未决
 
 | # | 问题 | 选项和建议 | 影响 |
 |---|---|---|---|
 | U1 | 手机界面用什么做 | **A. 两套原生界面**（iOS SwiftUI、Android Jetpack Compose），同步逻辑放 Rust 核心（M3）。**B. Compose Multiplatform 一套界面**，先花 2–3 天做 iPhone 小样，不行退回 A。**建议 A**，理由见 §9.1。选 B 时按 §9.2 做小样，通过标准写在那里 | T7、T9 的做法和估时；T1–T5 不受影响，可以先开工；U1 确定前 T6–T9 不开始 |
+| U5 | iOS 的 Bonjour 和本地网络权限要不要在开发早期上真机 | 模拟器测不到本地网络隐私（模拟器不弹权限框）。M7 的 `dns_sd` 后端、权限拒绝和恢复、退后台注销，最好在 T0 用一台开发证书签名的 iPhone 对真实桌面验证一次（约半小时的真机操作）；否则这些要到最后统一真机测试才暴露，届时如果要走 §4.6 的退路，返工约 1.5 天。**建议 T0 安排一次真机探针** | T0；T3 的返工风险 |
+
 U2（接口）、U3（桌面敏感内容）、U4（TestFlight）已分别由 M13、M14、M15 关闭。
 
 ---
@@ -56,7 +58,7 @@ U2（接口）、U3（桌面敏感内容）、U4（TestFlight）已分别由 M13
 
 ```
 core/localclip-core      LatestRequest/Reply、LatestStore、sync::decide、等待设备到齐、iOS 的 dns_sd 发现后端、DiscoveryDenied 事件
-core/localclip-ffi       新增函数（§4.5），C 头文件只加不改
+core/localclip-ffi       新增函数（§4.7），C 头文件只加不改
 core/localclip-jni       同上
 core/localclip-cli       回答 LatestRequest；新增 @latest 命令；测试对端用
 desktop/                 v0.5.0：声明 latest、记录当前这一条、显示手机设备；跳过敏感内容（M14）
@@ -72,197 +74,267 @@ docs/                    见 §12
 
 ### 3.1 消息
 
+分两步：先取摘要，选定一条后再取内容。这样多台设备不会同时回整张图，手机内存只多占一份内容。
+
 ```json
 { "type": "LatestRequest", "req_id": 17 }
 
 { "type": "LatestReply", "req_id": 17,
   "item": null | {
-    "content_hash": "<hex>",          // 和 ClipUpdate 一样，按 payload 字节算
-    "payload": { ClipPayload } | null, // 内容太大没留在内存里时为 null，见 3.3
+    "source": "<device_id>",     // 这条内容最初是哪台设备复制的
+    "source_seq": 1734,          // 来源设备那次复制的序号（来源实例内递增）
+    "source_instance": "<hex>",  // 来源设备复制时的 instance_id
+    "content_hash": "<hex>",     // 和 ClipUpdate 一样，按 payload 字节算
     "kind": "text" | "image",
     "bytes": 12345,
-    "age_ms": 4200 | null,            // 进入本机剪贴板距今多少毫秒；不知道时为 null
-    "source": "<device_id>"           // 这条内容最初来自哪台设备
+    "age_ms": 4200 | null,       // 原始复制距今多少毫秒（见 3.2）；不知道时为 null
+    "fetchable": true            // 能不能用 LatestFetch 取到内容
   } }
+
+{ "type": "LatestFetch", "req_id": 18, "source": "<device_id>", "source_seq": 1734 }
+
+{ "type": "LatestContent", "req_id": 18,
+  "result": "ok" | "gone" | "too_large" | "unavailable",
+  "payload": { ClipPayload } | null }
 ```
 
-- 只对 `Hello.capabilities` 里有 `"latest"` 的对端发送 `LatestRequest`。v0.5.0 的核心总是声明 `"latest"`。
+- 只对 `Hello.capabilities` 里有 `"latest"` 的对端发这几条消息。v0.5.0 的核心总是声明 `"latest"`。
 - `req_id` 由请求方在本次会话内递增；回复不匹配就丢弃。
-- 收到 `LatestRequest` 由核心直接回答（读 §4.1 的 LatestStore），不经过宿主，不弹任何权限提示。
-- 暂停中（D11）的节点回答 `item: null`。
+- `LatestFetch` 只取「摘要里那一条」：回答方当前那一条的 `source` 和 `source_seq` 已经变了，就回 `gone`，请求方不会拿到别的内容。
+- 暂停中（D11）的节点对 `LatestRequest` 回 `item: null`。
+- 敏感内容（§5.5）永远不会出现在回复里。
 
-### 3.2 为什么用 `age_ms`
-各设备时钟可能相差几秒到几分钟，绝对时间不能跨设备比较（D25）。回答方用**本机单调时钟**算出「这一条进入本机剪贴板多久了」，请求方用自己的时钟换算：
+### 3.2 `age_ms` 表示原始复制的时间
+各设备时钟可能相差几秒到几分钟，绝对时间不能跨设备比较（D25）。所以：
+- 每台设备给「当前这一条」记一个**原始复制时刻**，用本机单调时钟表示：
+  - 本机复制：检测到复制的时刻（即使当时没有任何设备在线，也要记）。
+  - 实时收到的 `ClipUpdate`：收到的时刻（实时同步的延迟只有几十毫秒，可以当作原始复制时刻）。
+  - 经 `LatestFetch` 拉来并写入的内容：`收到摘要时的本机时刻 − age_ms`，**不重新计时**。
+- 回答时 `age_ms = 现在 − 原始复制时刻`。请求方换算：`远端复制时间（本机墙钟） ≈ 收到回复时的本机墙钟 − age_ms − 往返时间 / 2`。
+- 应用启动后还没观察到任何复制时，没有「当前这一条」，回 `item: null`，不主动去读剪贴板。
 
-```
-远端复制时间（请求方时钟） ≈ 收到回复时的本机时间 − age_ms − 往返时间 / 2
-```
-
-误差是局域网往返的几十毫秒。
-
-### 3.3 回答方保留什么
-- 「当前这一条」= 本机最近一次检测到的本地复制，或最近一次写入本机剪贴板的远端内容。被防回写跳过的读回（D27）**不算**新的一条。
-- 内容不超过 16 MiB 时保留 payload（和 v0.4.0 最近列表的预算一致，D19），超过时只保留元数据，回复里 `payload: null`。请求方遇到 `payload: null` 且这一条胜出时，胶囊显示「太大无法拉取」，并记日志。
-- 应用刚启动、还不知道当前剪贴板是什么时候复制的：不主动读剪贴板，`item: null`（手机按「远端没变」处理）。
+### 3.3 谁能回答、回答什么
+- 「当前这一条」= 本机剪贴板里由 LocalClip 观察到的最后一条：本机复制，或者写入成功的远端内容。被防回写跳过的读回（D27）、App 自己写入的组码（§5.5）不算。
+- 写入远端内容的设备也能回答（它的剪贴板里确实是这条），但 `source`、`source_seq` 和原始复制时刻保持来源设备的值。这样第三台设备拉到的仍是原始那次复制，不会因为转了一手就显得更新。
+- 换组、暂停、本机有新复制时，旧的「当前这一条」立即作废。
+- **内容保留**：不超过 16 MiB 时，回答方把内容留在内存（`Arc`，和桌面最近列表共用一份，D19）。超过 16 MiB 时只留元数据：
+  - 桌面：`fetchable: true`。收到 `LatestFetch` 时现读剪贴板，用归一化哈希（D27）确认仍是同一条后再回；macOS 剪贴板权限不是允许时回 `unavailable`。图片上限仍是 32 MiB（D5）。
+  - 手机：`fetchable: false`，因为手机替别人读剪贴板可能弹「允许粘贴」。请求方选中它时显示「太大无法拉取」。
 
 ### 3.4 帧和大小
-`LatestReply` 和 `ClipUpdate` 一样整帧传，图片上限 32 MiB（D5）。
+`LatestContent` 和 `ClipUpdate` 一样整帧传，图片上限 32 MiB（D5）。摘要消息只有几百字节。
 
 ### 3.5 和旧版本混用
 | 组合 | 结果 |
 |---|---|
-| 手机 v0.5.0 + 桌面 v0.4.0 | 握手、实时收发都正常；桌面不声明 `latest`，手机不向它要最新一条，所以打开 App 时拉不到这台桌面之前复制的内容 |
+| 手机 v0.5.0 + 桌面 v0.4.0 | 握手、实时收发都正常；桌面不声明 `latest`，手机不向它要最新一条，所以打开 App 时拉不到这台桌面之前复制的内容。敏感内容的手动发送不发给它（§5.5） |
 | 手机 v0.5.0 + v1 设备 | 不配对，手机显示对方需要升级（同 v0.4.0 验收 13） |
 | 未知消息 | v0.4.0 已保证不断连接（`Unknown` 变体） |
 
-`docs/06-protocol-spec.md` 把 v0.4.0 预留的 `LatestRequest` / `LatestReply` 按本节改成正式定义。
+混合版本测试用 v0.4.0 合并提交编出来的 CLI 和桌面核心（冻结产物），不用当前分支的代码模拟。`docs/06-protocol-spec.md` 把 v0.4.0 预留的 `LatestRequest` / `LatestReply` 按本节改成正式定义，并加上 `LatestFetch` / `LatestContent`。
+
+### 3.6 实时消息的新字段
+`ClipUpdate` 增加两个可选字段（`serde(default)`，旧版忽略）：
+- `"sensitive": true`：一次性手动发送的敏感内容（§5.5）。
+- `"source_instance"`：配合已有的 `source` 和 `seq`，让接收方按「来源 + 实例 + 序号」去重和记录原始复制。
 
 ---
 
 ## 4. 核心改动（`core/localclip-core`）
 
 ### 4.1 LatestStore
-- `Node` 持有一个 `LatestStore { hash, kind, bytes, payload: Option<Arc<ClipPayload>>, observed_at: Instant, source }`。
-- 宿主在两种时候调用 `node.set_latest(payload, source)`：本机复制成功广播之后；远端内容写入本机剪贴板之后。核心自己收到 `ClipUpdate` 时**不**自动设置（写入剪贴板可能失败，以宿主写成功为准）。
-- `Arc` 让宿主的最近列表和 LatestStore 共用一份内容，不额外占内存。
+- `Node` 持有 `LatestStore { source, source_instance, source_seq, hash, kind, bytes, payload: Option<Arc<ClipPayload>>, copied_at: Instant, fetch: Inline | HostRead | None }`。
+- 宿主调用 `node.set_latest_local(payload)`（本机复制，不论有没有设备在线）或 `node.set_latest_applied(update_meta, payload, copied_at)`（远端内容写入成功后）。核心自己收到 `ClipUpdate` 时不设置，以宿主写剪贴板成功为准。
+- `node.invalidate_latest()`：换组、暂停时调用。
+- 桌面的 `HostRead`：核心收到 `LatestFetch` 且内容不在内存时，发出 `NodeEvent::LatestReadRequested { req_id, hash }`，宿主读剪贴板、核对归一化哈希后调用 `node.answer_latest_read(req_id, Option<payload>)`；2 秒内没答复就回 `unavailable`。
 
-### 4.2 取最新一条
+### 4.2 前台拉取（单一截止时间）
 ```rust
 impl Node {
-    /// 向所有声明了 "latest" 的在线对端发请求，最多等 timeout，返回收到的回复。
-    pub async fn request_latest(&self, timeout: Duration) -> Vec<LatestCandidate>;
-    /// 等组内设备连上：known 里的设备全部在线，或者到 timeout。返回当时的在线设备。
-    pub async fn wait_for_peers(&self, known: &[DeviceId], timeout: Duration) -> Vec<PeerInfo>;
-    pub fn set_latest(&self, payload: Arc<ClipPayload>, source: DeviceId);
+    /// 一次前台拉取。发现、连接、要摘要共用一个截止时间：
+    /// 每个对端一上线就立即发 LatestRequest；known 里的设备都回复了、
+    /// 或者到 deadline 就结束。known 为空时至少等到一个对端回复，或到 deadline。
+    pub async fn foreground_pull(&self, known: &[DeviceId], deadline: Instant) -> PullResult;
+    /// 只向 from 取 (source, source_seq) 那一条，最多等 timeout。
+    pub async fn fetch_latest(&self, from: &DeviceId, source: &DeviceId, source_seq: u64,
+                              timeout: Duration) -> FetchResult;
 }
-pub struct LatestCandidate {
-    pub from: DeviceId, pub from_name: String,
-    pub content_hash: String, pub kind: ClipKind, pub bytes: u64,
-    pub payload: Option<ClipPayload>,
-    pub copied_at_local_ms: Option<u64>, // 已按 3.2 换算成本机墙钟；age_ms 为 null 时为 None
+pub struct PullResult {
+    pub online: Vec<PeerInfo>,              // 截止时在线的设备
+    pub candidates: Vec<LatestSummary>,     // 只有元数据，不带 payload
+    pub without_latest: usize,              // 在线但不支持 latest 的设备数（v0.4.0）
+    pub missing_known: Vec<DeviceId>,       // 已知但没回复的设备
 }
 ```
+- 截止时间：从 App 回到前台算起 **2.5 秒**结束拉取，留出 0.5 秒给决策和读写，满足 PRD「3 秒内」。
+- 历史上见过的设备离线时直接超时跳过，不阻塞结果。
 
-### 4.3 `sync::decide`（纯函数）
+### 4.3 手机主动拨号
+- v0.4.0 的拨号规则是只有 `device_id` 较小的一方主动拨（`maybe_dial`）。手机 ID 排在桌面之后时，要等桌面的重连扫描（最多 5 秒）才会连上，前台同步等不起。
+- v2 补一条规则：`NodeConfig.dial_all = true` 的节点（手机）发现同组对端后**总是主动拨号**，不看 ID 大小。对端照常接受入站连接；双方同时拨号造成的重复连接，沿用 v0.4.0 的去重（`instance_id` 相同留旧的，不同则新的替换旧的，D25）。
+- 桌面不变。
+
+### 4.4 发送结果
+- `broadcast_*` 增加返回值 `SendReport { written: usize, queued_only: usize, failed: usize, skipped_no_cap: usize }`：`written` 是 2 秒内帧已写进 socket 的会话数，`queued_only` 是超时仍在队列里的，`failed` 是写失败的。胶囊的「已发出到 N 台」用 `written`；`written = 0` 时显示不可用并可重试，不显示「已发出」。
+
+### 4.5 `sync::decide`（纯函数，只吃元数据）
 
 输入：
 
 ```rust
-pub struct LastSync { pub hash: String, pub at_ms: u64 }          // 本机墙钟
+pub struct SyncState {
+    pub local_marker_handled: LocalMarker,      // 已处理过的本机剪贴板标记（iPhone changeCount / Android 描述时间戳）
+    pub remote_applied: Option<ClipVersion>,    // 最后一次应用或发出的版本：source + source_instance + source_seq
+    pub joined_marker: Option<LocalMarker>,     // 入组时的本机标记（M11），之后不变
+}
 pub enum Local {
-    Unchanged,                                                     // 没变，没读
-    Unreadable,                                                    // iPhone 读被拒（M6）
-    Changed { hash: String, sensitive: bool, copied_at_ms: Option<u64> }, // Android 有时间，iPhone 为 None
+    Unchanged,                                  // 标记没变，没读
+    Changed { version_hint: LocalMarker, hash: String,
+              sensitivity: Sensitivity,         // Sensitive / NotSensitive / Unknown
+              copied_at_ms: Option<u64> },      // Android 有，且已判断可信；iPhone 为 None
+    Unreadable { marker: LocalMarker },         // iPhone：有内容但读被拒
+    Unsupported { marker: LocalMarker },        // 空或格式不支持
 }
 pub struct DecideInput {
-    pub last: Option<LastSync>,        // None = 加入组后第一次（M11）
+    pub state: SyncState,
     pub local: Local,
-    pub remotes: Vec<LatestCandidate>,
+    pub remote: Option<LatestSummary>,          // foreground_pull 里选出的最新一条（选法见下）
+    pub live: Vec<ClipVersion>,                 // 本轮期间实时收到、已缓冲的 ClipUpdate（见 §5.3）
     pub now_ms: u64,
 }
 pub enum Decision {
-    UpToDate,                          // 胶囊：已同步
-    ApplyRemote { from: DeviceId },    // 写入手机剪贴板；胶囊：已收到
-    SendLocal,                         // 广播；胶囊：已发出到 N 台
-    SkipSensitive,                     // 不发；胶囊：已跳过敏感内容 + 发送
-    AskUser { remote_from: DeviceId }, // 胶囊：二选一，并显示二选一卡片
+    UpToDate,
+    ApplyRemote { version: ClipVersion },       // 胶囊：已收到
+    SendLocal,                                  // 胶囊：已发出到 N 台
+    SkipSensitive,                              // 胶囊：已跳过敏感内容 + 发送
+    AskUser { remote: ClipVersion, local_sendable: bool }, // 二选一
+    NoPeers,                                    // 没有能比较的远端；本机变化保留到下次
 }
 ```
 
 规则（按顺序）：
-1. **选远端**：在 `remotes` 里取 `copied_at_local_ms` 最大（最新）的一条；没有时间的候选排在所有有时间的候选之后，它们之间按回复先后取第一条。
-2. **远端变了吗**：有候选，且它的 `content_hash` 不等于 `last.hash`，且（`last` 为 None，或者候选有时间并且晚于 `last.at_ms`）。没有时间的候选只在 `last` 为 None 时算「变了」。
-3. **本机变了吗**：`Local::Changed`，且 `hash` 不等于 `last.hash`。`Unreadable` 和 `Unchanged` 都算没变。
-4. `last` 为 None（加入后第一次，M11）：远端变了就 `ApplyRemote`，否则 `UpToDate`；**不发本机内容**。
+1. **候选**：`foreground_pull` 的摘要和本轮缓冲的实时消息放在一起，按换算后的复制时间取最新；没有时间的排在后面。
+2. **远端变了**：有候选，且它的版本（来源 + 实例 + 序号）不等于 `remote_applied`，且 `content_hash` 不等于本机当前内容。用版本而不是「时间晚于上次同步」判断，所以一次没结果的同步不会让晚到的复制永远被跳过。
+3. **本机变了**：`Local::Changed`。`Unchanged` 和 `Unsupported` 算没变（`Unsupported` 也推进 `local_marker_handled`）。
+4. **入组前的内容不发（M11）**：`Changed` 但本机标记等于 `joined_marker`（入组后剪贴板一直没动过）→ 当作没变。这一条只看标记，所以入组后第一次同步没有对端、或者远端没有内容，下一次也不会误发入组前的内容。
 5. 都没变 → `UpToDate`。
 6. 只有远端变了 → `ApplyRemote`。
-7. 只有本机变了 → 敏感则 `SkipSensitive`，否则 `SendLocal`。
+7. 只有本机变了 → 敏感或分类未知（`Sensitive`、`Unknown`）→ `SkipSensitive`，否则 `SendLocal`。没有在线对端时 → `NoPeers`。
 8. 都变了：
-   - 本机和远端的 `hash` 相同 → `UpToDate`（已经一致）。
-   - 本机有复制时间（Android）且远端有时间：本机更晚 → 按第 7 条；远端更晚 → `ApplyRemote`。两者相差不到 1 秒时按远端处理（远端复制已经同步给了其他设备，以它为准）。
-   - 否则（iPhone）→ `AskUser`。用户选「用电脑的」→ `ApplyRemote`；选「发送手机的」→ 按第 7 条（敏感仍然跳过，界面上只显示「已跳过」，不发）。
+   - 本机和远端的 `hash` 相同 → `UpToDate`。
+   - 本机有可信的复制时间且远端有时间，且两者相差**超过 2 秒** → 取较新的一边（本机较新按第 7 条）。
+   - 其他情况（iPhone、时间缺失、相差在 2 秒以内）→ `AskUser`。`local_sendable` 在本机敏感或分类未知时为假，界面上「发送手机的」改成「保留手机的」，选它就什么都不发。
+9. **`Unreadable` 且远端变了**：如果本机标记自上次处理后变过（手机上有一条读不到的新内容），→ `AskUser { local_sendable: false }`，不自动覆盖；标记没变过 → `ApplyRemote`。
 
-单测按「last 有无 × local 三种 × 远端 0/1/多条、有无时间、新旧」列表格全覆盖。
+Android 的复制时间只有在「描述时间戳 ≤ 现在 + 5 秒」时才算可信，否则按缺失处理。
 
-### 4.4 iOS 发现后端（M7）
-- `discovery.rs` 抽出 `DiscoveryBackend` trait（register、browse、停止），现有 `mdns-sd` 实现原样搬进去。
-- 新增 `discovery/dnssd.rs`，只在 `target_os = "ios"` 编译：用系统 `dns_sd` 接口 `DNSServiceRegister`、`DNSServiceBrowse`、`DNSServiceResolve`、`DNSServiceGetAddrInfo`。每个 `DNSServiceRef` 的 socket（`DNSServiceRefSockFD`）由一个后台线程 `poll`，回调里把结果转成现有的发现事件（TXT 解析、组过滤、不兼容判断都复用）。`shutdown()` 时释放所有 `DNSServiceRef` 并 join 线程，满足 v0.4.0 §4.1 的停机保证。
-- 回调返回 `kDNSServiceErr_PolicyDenied`（本地网络权限被拒）时，发出新事件 `NodeEvent::DiscoveryDenied`，宿主显示「本地网络权限已关闭」。权限恢复后，App 回到前台会重启节点，自然恢复。
-- 只用 `dns_sd` 的公开接口；`NSBonjourServices` 声明 `_localclip._tcp`，`NSLocalNetworkUsageDescription` 写用途说明。
-- macOS 桌面继续用 `mdns-sd`，不变。
-- 退路：如果 T0 发现 `dns_sd` 在 Rust 里接入困难，改为 Swift 侧用 `NWBrowser` 发现、用现有的 `add_static_peer` 把地址交给核心（只加一个正式的 FFI 入口），广告用 `NetService`。
+单测按「入组标记 × local 四种 × 远端有无、版本是否已应用、有无时间、新旧和间隔 × 实时缓冲有无」列表格覆盖。
 
-### 4.5 FFI 和 JNI（M13）
+### 4.6 iOS 发现后端（M7）
+- `discovery.rs` 抽出 `DiscoveryBackend` trait（注册、浏览、发现和移除事件、停止），现有 `mdns-sd` 实现原样搬进去。
+- 新增 `discovery/dnssd.rs`，只在 `target_os = "ios"` 编译：用系统 `dns_sd` 接口 `DNSServiceRegister`、`DNSServiceBrowse`、`DNSServiceResolve`、`DNSServiceGetAddrInfo`。每个 `DNSServiceRef` 的 socket（`DNSServiceRefSockFD`）由一个后台线程 `poll`，回调转成现有的发现事件（TXT 解析、同组筛选、不兼容判断都复用）。`shutdown()` 时先注销服务，再释放所有 `DNSServiceRef` 并 join 线程，满足 v0.4.0 §4.1 的停机保证。
+- 权限状态分开上报：
+  - 回调返回 `kDNSServiceErr_PolicyDenied` → `NodeEvent::DiscoveryDenied`（权限被拒）。
+  - 首次使用时系统正在询问、还没结果 → 不报错，`foreground_pull` 照常等到截止时间。
+  - 权限正常但没有同组设备 → 不可用（没有在线设备）。
+- App 在前台期间 Wi‑Fi 恢复或换了网络（`NWPathMonitor` 通知）→ 重启节点，重新发现。
+- 只用 `dns_sd` 的公开接口；`NSBonjourServices` 声明 `_localclip._tcp`，`NSLocalNetworkUsageDescription` 写用途说明。macOS 桌面继续用 `mdns-sd`。
+- **退路**：T0 发现 `dns_sd` 在 Rust 里接入困难时，改为 Swift 侧用 `NWBrowser` 发现、`NWListener` 或 `NetService` 广告，再通过正式的 FFI 入口把发现和移除事件（device_id、TXT、地址）交给核心的同一套发现处理（同组筛选、版本提示、生命周期都不变）。v0.4.0 的 `add_static_peer` 是只在测试构建里存在的直连钩子，**不能**当这条退路用。
+
+### 4.7 FFI 和 JNI（M13）
 C 头文件只新增，不改已有函数：
 
 ```c
-/* 宿主写剪贴板成功或本机复制广播后调用。source 为 NULL 表示本机。 */
-void  lc_node_set_latest_text(LcNode*, const char *text, const char *source);
-void  lc_node_set_latest_image(LcNode*, const char *format, uint32_t w, uint32_t h,
-                               const uint8_t *data, size_t len, const char *source);
-/* 阻塞：等设备到齐（known_json 为已知 device_id 数组），再取最新一条。返回 JSON，调用方 lc_string_free。 */
-char *lc_node_foreground_pull(LcNode*, const char *known_json, uint32_t wait_ms, uint32_t latest_ms);
-/* 纯函数：输入 DecideInput 的 JSON，返回 Decision 的 JSON。 */
+/* 配置 JSON：device_id、name、code、platform、app_version、paused、dial_all、blocked。 */
+LcNode *lc_node_start_v2(const char *config_json);
+/* 本机复制（任何时候都调，包括没有设备在线时）。 */
+void  lc_node_set_latest_local_text(LcNode*, const char *text);
+void  lc_node_set_latest_local_image(LcNode*, const char *format, uint32_t w, uint32_t h,
+                                     const uint8_t *data, size_t len);
+/* 远端内容写入成功后调用；meta_json 带 source、source_instance、source_seq、copied_at 偏移。 */
+void  lc_node_set_latest_applied(LcNode*, const char *meta_json);
+void  lc_node_invalidate_latest(LcNode*);
+/* 阻塞：前台拉取，返回 PullResult JSON（只有元数据）。 */
+char *lc_node_foreground_pull(LcNode*, const char *known_json, uint32_t deadline_ms);
+/* 阻塞：取选中那一条的内容。返回 JSON：result + 内容（图片为 base64）。 */
+char *lc_node_fetch_latest(LcNode*, const char *from, const char *source, uint64_t source_seq,
+                           uint32_t timeout_ms);
+/* 纯函数：DecideInput JSON → Decision JSON。 */
 char *lc_sync_decide(const char *input_json);
-/* 广播并返回发出的设备数；超限返回 -1。 */
-int32_t lc_node_broadcast_text_n(LcNode*, const char *text);
-int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint32_t h,
-                                  const uint8_t *data, size_t len);
+/* 广播并返回 SendReport JSON；sensitive=1 表示一次性敏感发送（§5.5）。 */
+char *lc_node_broadcast_text_v2(LcNode*, const char *text, int sensitive);
+char *lc_node_broadcast_image_v2(LcNode*, const char *format, uint32_t w, uint32_t h,
+                                 const uint8_t *data, size_t len, int sensitive);
 ```
 
-- `lc_node_start` 的参数不变；平台、版本、暂停等新配置用一个新的 `lc_node_start_v2(const char *config_json)` 提供，旧函数保留。
-- JNI 对应新增 `nativeSetLatest*`、`nativeForegroundPull`、`nativeSyncDecide`、`nativeBroadcast*N`、`nativeStartV2`。
+- JNI 对应新增 `nativeStartV2`、`nativeSetLatest*`、`nativeInvalidateLatest`、`nativeForegroundPull`、`nativeFetchLatest`、`nativeSyncDecide`、`nativeBroadcast*V2`。
+- **测试入口**：`nativeAddTestPeer` / `lc_node_add_test_peer` 只在 `test-support` feature 下编译。Android 的 `androidTest` 从 instrumentation 参数读测试地址再调用它；iOS 测试构建从启动参数读。CI 用 `nm` 检查发布版的 `.so` 和 xcframework 里没有这个符号。
 - 阻塞调用在宿主的后台线程上执行（iOS 用 `Task.detached`，Android 用 `Dispatchers.IO`）。
-- 事件 JSON（`embed.rs`）新增 `discovery_denied`。
+- 事件 JSON（`embed.rs`）新增 `discovery_denied`、`latest_read_requested`。
 
-### 4.6 CLI
-- 声明 `latest`；stdin 每输入一行文本都会 `set_latest`，所以能当手机测试的对端。
-- 新增 `@latest` 命令：打印从其他设备取到的最新一条（用于在 CI 里验证回答方）。
-- `--features test-support` 下的 `--peer` 继续可用（模拟器测试用）。
+### 4.8 CLI
+- 声明 `latest`；stdin 每输入一行文本就当作一次本机复制（`set_latest_local`），所以能当手机测试的对端。
+- 新增 `@latest` 命令：前台拉取并打印选中的一条（用于在 CI 里验证回答方）；`@sensitive <文本>` 发一条敏感消息。
+- `--features test-support` 下的 `--peer` 继续可用。
 
 ---
 
 ## 5. 前台同步流程（两端共用）
 
 ### 5.1 节点生命周期
-- App 进入前台：启动节点（每次新的 `instance_id`，桌面会立即替换旧会话，D25），然后执行一次前台同步。
-- App 在前台：收到 `ClipReceived` 就写入剪贴板、`set_latest`、更新「最近收到」和 `LastSync`。
-- App 退到后台：关闭节点（iOS 用 `beginBackgroundTask` 争取几秒做 `shutdown`；Android 在 `onStop` 里做）。后台不联网。
+- App 进入前台：启动节点（`dial_all = true`，每次新的 `instance_id`，桌面会立即替换旧会话，D25），然后执行一次前台同步。
+- App 在前台：实时收到的 `ClipUpdate` 在前台同步进行中时先缓冲（§5.3），不在进行中时直接写入剪贴板、`set_latest_applied`、更新「最近收到」和 `remote_applied`。
+- App 退到后台：关闭节点（iOS 用 `beginBackgroundTask` 争取时间做 `shutdown` 和服务注销；Android 在 `onStop` 里做）。后台不联网。
 - 点胶囊：再执行一次前台同步（节点已在线时跳过启动）。
 
 ### 5.2 一次前台同步
 ```
-1. 胶囊 → 同步中（显示 已完成/总数，按在线设备数）
-2. 网络和权限检查：不在 Wi‑Fi → 不可用（不在 Wi‑Fi）；收到 DiscoveryDenied → 不可用（本地网络关闭）
-3. lc_node_foreground_pull(已知设备, 3000 ms, 1500 ms) → 候选列表
-   一台设备都没连上 → 不可用（没有在线设备），结束本次同步：不读本机剪贴板，不更新 LastSync
-4. 看本机剪贴板（§6.2、§7.3）：没变 → Unchanged；变了 → 读内容，得到 hash、敏感标记、复制时间；读被拒 → Unreadable
-5. lc_sync_decide(...) → Decision
-6. 执行：ApplyRemote 写剪贴板并 set_latest；SendLocal 广播并 set_latest；SkipSensitive 把内容留在内存，等用户点「发送」；AskUser 显示二选一卡片
-7. 更新 LastSync = { 当前剪贴板内容的 hash, 现在 }，iPhone 另存当前 changeCount（写剪贴板之后再取）
+1. 胶囊 → 同步中
+2. 网络和权限检查：不在 Wi‑Fi → 不可用（不在 Wi‑Fi）；DiscoveryDenied → 不可用（本地网络关闭）
+3. foreground_pull(已知设备, 截止 = 回到前台后 2.5 秒)
+4. 看本机剪贴板标记（§6.2、§7.3）：没变 → Unchanged；变了 → 读内容（Android 必须此刻仍有窗口焦点），得到 hash、敏感分类、复制时间；读被拒 → Unreadable；空或格式不支持 → Unsupported
+5. sync::decide(...)（只用元数据）
+6. 执行前复核：仍在前台、仍是同一个组、本机标记和第 4 步一致。任一项变了 → 放弃本轮，重新开始一次
+7. 执行：
+   ApplyRemote → fetch_latest 取内容（候选来自实时缓冲时内容已在手里）→ 写剪贴板 → set_latest_applied
+   SendLocal → broadcast_*_v2 → set_latest_local（不论发出几台都要设）
+   SkipSensitive → 内容只留在内存，等用户点「发送」
+   AskUser → 显示二选一卡片；用户选择后回到第 6 步复核再执行
+   NoPeers → 不可用（没有在线设备），可重试
+8. 只推进实际完成的部分：读过的本机标记 → local_marker_handled；应用或发出的版本 → remote_applied。
+   没有对端、拉取失败、写入失败、用户还没选时，对应的那一项不推进
 ```
 - 整个流程在一把锁里串行；进行中再点胶囊会被忽略。
 - 已知设备 = 本组里曾经在线过的设备 id，存在配置文件里，换组时清空。
-- 第 3 步没有任何设备在线时直接结束，本机的变化留到下次有设备在线时再判断。
+- `fetch_latest` 的结果：`gone`（对方的内容已经换了）→ 重新开始一次；`too_large` / `unavailable` / 超时 → 胶囊显示对应的不可用文案（太大无法拉取、对方暂时无法提供），不写剪贴板，`remote_applied` 不推进。
+- 在线设备全是 v0.4.0（`without_latest > 0` 且没有候选）→ 按「远端没变」处理，本机有变化照常发出。
 
-### 5.3 第一次同步（M11）
-加入组或新建组后，`LastSync` 为空。这时只接收远端最新一条，不发送手机剪贴板里原有的内容；然后记下 `LastSync`。之后手机上的新复制才会发出。
+### 5.3 同一轮只有一个写入裁决
+前台同步进行中，实时收到的 `ClipUpdate` 不直接写剪贴板，先放进本轮缓冲，作为第 5 步的候选一起判断。原因：如果实时消息先写进手机剪贴板，本来要发出去的手机内容就被覆盖丢了。本轮结束后缓冲清空；缓冲里没被选中的消息照常记入「最近收到」，但不写剪贴板。
 
-### 5.4 敏感内容（M5）
-- 判断在读内容之前或同时完成（iPhone 看类型；Android 看 `ClipDescription` 的 extras），敏感内容**不进 LatestStore、不进最近发出**。
-- 胶囊显示「已跳过敏感内容」和「发送」。点「发送」后才广播这一条；离开 App 后内存里的这条内容丢弃。
+### 5.4 入组前的内容（M11）
+加入组或新建组时，记下当时的本机剪贴板标记（`joined_marker`），不读内容。之后只要标记还是这个值，就不发送（§4.5 规则 4）。手机上第一次有新复制，标记变了，才会发出。
 
-### 5.5 胶囊状态映射（按设计稿）
+### 5.5 敏感内容（M5）
+- **分类**：每次读内容时同时得到 `Sensitive` / `NotSensitive` / `Unknown`。只承诺识别 §6.2、§7.3 列出的已知标记；读标记出错时为 `Unknown`，按敏感处理。
+- 敏感内容不进 LatestStore、不进「最近发出」、不写日志正文、不进配置文件；`local_marker_handled` 只记标记，不记它的哈希。
+- 胶囊显示「已跳过敏感内容」和「发送」。点「发送」前复核：仍是同一个组、本机标记没变（还是那一条）。复核通过才发送，发送时带 `"sensitive": true`，**只发给声明了 `"sensitive"` 能力的对端**（v0.5.0 起都声明）；旧版对端不发，胶囊写实际发出的台数。离开 App 后内存里的这条内容丢弃。
+- **接收方**收到 `sensitive: true`：写入剪贴板，但不进 LatestStore、不进最近列表、不写日志正文。桌面写入时同时加上本平台的敏感标记（macOS `org.nspasteboard.ConcealedType`；Windows `ExcludeClipboardContentFromMonitorProcessing`），让剪贴板历史工具也跳过它。
+- **App 自己复制的组码**：和桌面一样走防回写（D27），不广播、不进 LatestStore，并且写入时带敏感标记。
+
+### 5.6 胶囊状态映射（按设计稿）
 | 状态 | 条件 | 之后 |
 |---|---|---|
 | 已同步 + 相对时间 | `UpToDate` | 常驻 |
-| 同步中 + 进度 | 流程进行中 | — |
-| 已发出到 N 台 | `SendLocal` 成功，N = 实际发出的设备数 | 几秒后回到已同步 |
-| 已收到（来自 设备名） | `ApplyRemote` 成功 | 几秒后回到已同步 |
-| 二选一 | `AskUser`，胶囊上方显示二选一卡片（用电脑的 / 发送手机的，各带一行预览） | 用户选择后按结果显示 |
+| 同步中 + 进度 | 流程进行中；进度 = 已回复 / 在线设备数 | — |
+| 已发出到 N 台 | `SendLocal` 且 `written ≥ 1`，N = `written` | 几秒后回到已同步 |
+| 已收到（来自 设备名） | `ApplyRemote` 写入成功 | 几秒后回到已同步 |
+| 二选一 | `AskUser`，胶囊上方显示二选一卡片（用某设备的 / 发送手机的或保留手机的，各带一行预览；读不到的手机内容只显示「手机上的新内容」） | 用户选择后按结果显示 |
 | 已跳过敏感内容 + 发送 | `SkipSensitive` | 点发送后变成已发出 |
-| 不可用（没有在线设备 / 不在 Wi‑Fi / 本地网络关闭） | 见 5.2 第 2、3 步；不在 Wi‑Fi 和本地网络关闭时主界面另有提示条和按钮 | 点胶囊重试 |
-| 只收不发 | iPhone `Unreadable`；胶囊上方一行「只收不发 · 允许粘贴」，点击打开本 App 的系统设置页 | 本次会话保持；下次打开重新判断 |
+| 不可用 | 没有在线设备、不在 Wi‑Fi、本地网络关闭、发送 0 台、太大无法拉取、对方暂时无法提供。不在 Wi‑Fi 和本地网络关闭时主界面另有提示条和按钮 | 点胶囊重试 |
+| 只收不发 | iPhone `Unreadable`；胶囊上方一行「只收不发 · 允许粘贴」 | 本次会话保持；下次打开重新判断 |
+
+设计稿没有画的文案（太大无法拉取、对方暂时无法提供、保留手机的、手机上的新内容）按「不可用」和二选一卡片的现有样式出，文案在 T7、T9 里补到设计稿后再定。
 
 主界面另有「最近收到」和「最近发出」两张卡片（内容预览、来源设备、相对时间、复制按钮、已在剪贴板 / 已发出到 N 台），只保存在内存里，退出 App 即清空（同 v0.4.0 D10）。
 
@@ -278,22 +350,24 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 ### 6.2 剪贴板
 - **判断变没变**：`UIPasteboard.general.changeCount` 和 `LastSync` 里存的值比较。这个调用不会弹「允许粘贴」。
 - **敏感**：`UIPasteboard.general.types` 包含 `org.nspasteboard.ConcealedType` 或 `org.nspasteboard.TransientType` → 敏感。只看类型不读内容。（T0 在模拟器上确认查类型不弹框；真机确认进手动清单。）
-- **读**：先看 `hasStrings` / `hasImages`（不弹框）。文本读 `string`；图片优先读 `public.png` 数据，没有再读 `image` 转 PNG。
+- **读**：先看 `hasStrings` / `hasImages`（不弹框）。两者都为假 → `Unsupported`（空或格式不支持），推进标记但不发。文本读 `string`；图片优先读 `public.png` 数据，没有再读 `image` 转 PNG。
 - **写**：文本 `setItems([[UTType.plainText: text]])`；图片 `setItems([[UTType.png: data]])`。写完立刻记下新的 `changeCount`，作为 `LastSync` 的一部分，避免下次把自己写进去的内容当成「本机变了」。
 - 图片超过 32 MiB：不发，Toast 提示（同桌面文案）。
 
 ### 6.3 「允许粘贴」和只收不发（M6）
-- iOS 没有接口查询「从其他 App 粘贴」这项设置。做法：`hasStrings` 或 `hasImages` 为真，但读出来是空的 → 判定读被拒，本次会话 `Unreadable`。
+- iOS 没有接口查询「从其他 App 粘贴」这项设置。做法：`hasStrings` 或 `hasImages` 为真，但读出来是空的 → 判定读被拒，本次会话 `Unreadable`。空剪贴板和不支持的格式（`hasStrings`、`hasImages` 都为假）不算被拒。
+- `Unreadable` 时不自动用远端覆盖手机上读不到的新内容（§4.5 规则 9），让用户在二选一卡片里明确选择。
 - 设置为「询问」时，每次读都会弹系统框。所以加入组后显示首次引导页（设计稿「允许从其他 App 粘贴」）：说明不允许就只能收；主按钮打开本 App 的系统设置页（`UIApplication.openSettingsURLString`），次按钮「以后再说」。引导只出现一次。
+- 系统粘贴控件兜底：首次引导页和「只收不发」状态里放一个 `UIPasteControl`（系统的「粘贴」按钮）。用户点它时系统直接把内容交给 App，不弹「允许粘贴」，即使设置是拒绝也能手动发这一次。读到的内容走正常的敏感判断和发送流程。真机上验证拒绝后用它发送、以及改回允许后恢复自动发送。
 - 写入剪贴板不受这项设置影响，所以只收不发时照样能收。
 
 ### 6.4 网络和权限状态
 - 不在 Wi‑Fi：`NWPathMonitor(requiredInterfaceType: .wifi)` 不满足 → 不可用（不在 Wi‑Fi），主界面显示提示和按钮（按设计稿）。
-- 本地网络权限被拒：核心发出 `DiscoveryDenied`（§4.4）→ 主界面顶部显示权限提示条，按钮打开本 App 的系统设置页。
+- 本地网络权限被拒：核心发出 `DiscoveryDenied`（§4.6）→ 主界面顶部显示权限提示条，按钮打开本 App 的系统设置页。
 
 ### 6.5 存储
 - 钥匙串：`{"v":1,"code":"…","group_id":"…"}`，`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`，不进 iCloud 钥匙串。
-- 配置（Application Support 下的 JSON，原子写入）：`device_id`（随机）、`device_name`、`group_id`、`known_devices`、`last_sync`（hash、时间、changeCount）、`onboarding_done`、`blocked`。没有组码，没有组指纹。
+- 配置（Application Support 下的 JSON，原子写入）：`device_id`（随机）、`device_name`、`group_id`、`known_devices`、`sync_state`（`joined_marker`、`local_marker_handled`、`remote_applied`，§4.5）、`onboarding_done`、`blocked`。没有组码，没有组指纹，没有剪贴板内容或敏感内容的哈希。
 - 读不出组码时回到加入组界面并提示，绝不自动生成新码（同 v0.4.0 §5.4）。
 
 ---
@@ -307,14 +381,14 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 
 ### 7.2 存储
 - 组码：用 Android Keystore 生成 AES-GCM 密钥（不可导出），加密 `{"v":1,"code":"…","group_id":"…"}` 后写到 `filesDir/secret.bin`。
-- 配置：`filesDir/state.json`，字段同 iOS（没有 changeCount，改存 `last_clip_timestamp`），原子写入。
+- 配置：`filesDir/state.json`，字段同 iOS（标记是描述时间戳），原子写入。
 - 第一次启动没有旧数据迁移（v1 不兼容，同 v0.4.0 D2）。
 
 ### 7.3 剪贴板
-- Android 10 起只有输入法或**当前有焦点**的 App 能读剪贴板。所以前台同步在 Activity 拿到窗口焦点后（`onWindowFocusChanged(true)`）才开始，不在 `onResume` 里读。
+- Android 10 起只有输入法或**当前有焦点**的 App 能读剪贴板。所以前台同步在 Activity 拿到窗口焦点后（`onWindowFocusChanged(true)`）才开始，不在 `onResume` 里读；第 4 步真正读内容前再确认一次仍有焦点，失去焦点就放弃本轮，下次拿到焦点再来。
 - **判断变没变**：`clipboardManager.primaryClipDescription?.timestamp`（API 26+，复制时的墙钟时间）和 `LastSync` 里存的值比较。只取描述不触发 Android 12+ 的「已从剪贴板粘贴」提示；读内容（`primaryClip`）会触发，所以只在变了时才读。
 - **复制时间**：同一个 `timestamp`，作为 `Local::Changed.copied_at_ms`，所以 Android 两边都变时能按时间取新的。
-- **敏感**：`description.extras?.getBoolean(ClipDescription.EXTRA_IS_SENSITIVE)`（API 33+；更早的版本没有标记，按不敏感处理）。
+- **敏感**：`description.extras?.getBoolean("android.content.extra.IS_SENSITIVE")`。用字符串键而不是 API 33 的常量，这样低版本系统上来源 App 设置了这个标记也能识别；读 extras 出错按 `Unknown`（当作敏感）。
 - **读图片**：剪贴板项带 `content://` URI 且 MIME 是 `image/*` 时，用 `ContentResolver.openInputStream` 读，转 PNG。
 - **写图片**：PNG 存到 `cacheDir/clips/<hash>.png`，经 `FileProvider`（不导出，`grantUriPermissions=true`）生成 URI，用 `ClipData.newUri` 写入；目录里只保留最近 3 个文件。T0 在模拟器上确认其他 App 能粘贴出来。
 - 写入后记下新的描述时间戳作为 `LastSync` 的一部分。
@@ -328,11 +402,13 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 
 ## 8. 桌面配合（v0.5.0）
 
-- 版本号 0.5.0；核心升级后自动声明 `latest`。
-- `set_latest` 的调用点：本机复制广播成功后；收到的内容写入剪贴板成功后。被归一化哈希防回写跳过的读回不调用（D27）。
+- 版本号 0.5.0；核心升级后自动声明 `latest` 和 `sensitive`。
+- 「当前这一条」（§3.3）：本机复制检测到后调用 `set_latest_local`（不论有没有设备在线）；收到的内容写入剪贴板成功后调用 `set_latest_applied`，保留来源设备的版本和复制时刻。被归一化哈希防回写跳过的读回、App 自己写入的组码都不调用（D27）。换组、暂停时 `invalidate_latest`。
+- 16 MiB 以上的图片：处理 `LatestReadRequested`，现读剪贴板，归一化哈希一致才交给核心；macOS 剪贴板权限不是允许时直接回「无法提供」。
 - 设备列表、最近列表和组卡片的平台头像增加 iOS 和 Android（按设计系统）。
-- 敏感内容（M14）：读到剪贴板变化后先看敏感类型，敏感就不广播、不进最近列表，只记 debug 日志。
-- 回答 `LatestRequest` 不需要读剪贴板，所以 macOS 的剪贴板权限状态不影响回答。
+- 敏感内容（M14）：读到剪贴板变化后先看敏感类型，敏感就不广播、不进最近列表、不进「当前这一条」，只记一条不含内容的 debug 日志。
+- 收到 `sensitive: true` 的内容（§5.5）：写入剪贴板时加上本平台的敏感标记，不进最近列表、不进「当前这一条」、日志不写正文。
+- 回答 `LatestRequest` 只读内存，不需要读剪贴板，所以 macOS 的剪贴板权限状态不影响摘要。
 
 ---
 
@@ -355,7 +431,7 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 2–3 天内，在 iPhone 模拟器上做到：① 经 cinterop 调用 `lc_node_start_v2` 并和 CLI 对端收发文本；② 主界面和胶囊按设计稿画出来，滚动和点击无明显卡顿；③ 读写 `UIPasteboard`（经 `expect/actual`）；④ `xcodebuild test` 能在本机跑通一个界面测试。任一项做不到就退回 A，已经写好的 Rust 和 Android 部分不受影响。
 
 ### 9.3 画面清单（按设计稿手机部分）
-- 主界面：顶部（Logo、组与设备、设置）、连接状态（平台头像 + 「N devices connected」，或不在 Wi‑Fi 提示和按钮）、本地网络权限提示条、最近收到卡片、最近发出卡片、底部同步胶囊（§5.5 全部状态）、二选一卡片。
+- 主界面：顶部（Logo、组与设备、设置）、连接状态（平台头像 + 「N devices connected」，或不在 Wi‑Fi 提示和按钮）、本地网络权限提示条、最近收到卡片、最近发出卡片、底部同步胶囊（§5.6 全部状态）、二选一卡片。
 - 首次引导（只在 iPhone）：允许从其他 App 粘贴。
 - 加入组 / 新建组、组与设备（组码、复制、设备列表、新建组、加入另一个组）、设置（设备名、关于和版本、源码链接）：按设计稿手机部分对应画面。设计稿里文件相关的卡片和状态（收到文件、大文件）不在本版本实现。
 - 文案用英文，与设计稿一致；跟随系统深浅色。
@@ -373,18 +449,20 @@ int32_t lc_node_broadcast_image_n(LcNode*, const char *format, uint32_t w, uint3
 ### 10.2 手机自动化
 **Android（GitHub Actions，`ubuntu-latest`）**：
 - 单元测试（`./gradlew testDebugUnitTest`）：控制器、存储（Keystore 用 Robolectric 或替身）、胶囊状态映射。
-- 模拟器测试（`reactivecircus/android-emulator-runner`，x86_64、API 34）：App 的测试构建带 `test-support` 版的 `liblocalclip_jni.so`（CI 现编，不提交），通过 `--peer 10.0.2.2:<port>` 直连宿主机上的 CLI 对端（模拟器的组播出不去）。剪贴板用注入的假实现。覆盖：加入组、前台同步的各个分支（收、发、敏感跳过、两边都变按时间）、不回发、v1 CLI 不配对。
+- 模拟器测试（`reactivecircus/android-emulator-runner`，x86_64、API 34）：App 的测试构建带 `test-support` 版的 `liblocalclip_jni.so`（CI 现编，不提交）。`androidTest` 从 instrumentation 参数读宿主机 CLI 对端的地址（`10.0.2.2:<port>`，模拟器的组播出不去），调用只在测试构建里存在的 `nativeAddTestPeer` 直连。剪贴板用注入的假实现。覆盖：加入组、前台同步的各个分支（收、发、敏感跳过、两边都变按时间、2 秒内让用户选）、拉取中途收到实时消息不覆盖、入组前内容不发、不回发、v1 CLI 不配对、手机 ID 排在对端之后仍能在截止时间内连上。
+- 发布构建检查：`nm -D` 确认发布 APK 里的 `.so` 没有 `nativeAddTestPeer` 等测试符号。
 - 出 APK 作为 artifact（14 天）。
 
 **iOS（本机 xcodebuild + 模拟器）**：
 - `xcodebuild test -scheme LocalClipiOS -destination 'platform=iOS Simulator,name=<机型>'`：单元测试（控制器、存储、胶囊映射、只收不发推断）和少量界面测试。剪贴板一律用注入的假实现（通过启动参数切换），不碰模拟器的真实剪贴板。
 - 不打开 Simulator.app（避免它和开发机同步剪贴板、避免占用前台）；测试跑完执行 `xcrun simctl shutdown <udid>`。
-- 和 CLI 对端互通：模拟器使用开发机的网络栈，CLI 在本机回环上监听，测试通过 `dns_sd` 发现它；如果不稳定，再给 iOS 测试构建加 `test-support` 版的 xcframework（只在本机生成，不提交）用直连。
+- 和 CLI 对端互通：模拟器使用开发机的网络栈，CLI 在本机回环上监听，测试通过 `dns_sd` 发现它；如果不稳定，再给 iOS 测试构建加 `test-support` 版的 xcframework（只在本机生成，不提交），从启动参数读地址后调用 `lc_node_add_test_peer` 直连。提交的发布版 xcframework 用 `nm` 确认没有这个符号。
+- 混合版本：用 v0.4.0 合并提交编出来的 CLI（冻结产物，CI 缓存）对 v0.5.0 的手机和桌面核心，验证 §3.5 的表格。
 - 不在 CI 上跑 iOS 模拟器测试，只在 CI 上编译 iOS 目标（§10.1）。
 
 ### 10.3 手动测试清单（真机，最后统一做）
 T12 时整理成勾选表，每项写清操作和通过标准：
-- iPhone：用开发证书经 Xcode 安装；首次本地网络权限弹框、拒绝后的提示和恢复；「允许粘贴」询问 / 拒绝 / 允许三种设置下的行为；`changeCount` 没变时不弹框；查剪贴板类型不弹框；用密码管理器复制后显示已跳过敏感内容；两边都变时的二选一；不在 Wi‑Fi 时的提示；重启手机后回到原组。
+- iPhone：用开发证书经 Xcode 安装；系统粘贴控件在「拒绝」设置下能手动发送一次；首次本地网络权限弹框、拒绝后的提示和恢复；「允许粘贴」询问 / 拒绝 / 允许三种设置下的行为；`changeCount` 没变时不弹框；查剪贴板类型不弹框；用密码管理器复制后显示已跳过敏感内容；两边都变时的二选一；不在 Wi‑Fi 时的提示；重启手机后回到原组。
 - Android：APK 安装；不申请无障碍权限、没有常驻通知；Android 12+ 读剪贴板时的系统提示只在剪贴板变了时出现；密码管理器复制后跳过；图片写入后能在其他 App 里粘贴；两边都变按时间取新；退到后台后不再联网；重启手机后回到原组。
 - 四个平台一起：Mac、Windows、iPhone、Android 在同一 Wi‑Fi 加入同一组，文字和图片两两互传；手机打开 App 能拉到电脑刚复制的内容；手机上复制后打开 App，电脑能直接粘贴；设计稿截图对比（手机各状态）。
 
@@ -396,10 +474,10 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 
 | # | 任务 | 验证 | 估时 |
 |---|---|---|---|
-| T0 | 探针：① Rust 经 `dns_sd` 在 iOS 模拟器上注册和发现，拿到 CLI 对端；② 模拟器上查 `UIPasteboard.types` 和 `changeCount` 不弹框；③ Android CI 模拟器 + 宿主 CLI 经 `10.0.2.2` 直连跑通；④ Android 模拟器上 `FileProvider` 图片写入剪贴板后能被读出 | 结果写进 `docs/v0.5.0/test-record.md`；影响 M7 的结论回写本文 | 1.5 |
-| T1 | 核心：`LatestRequest/Reply`、capability、LatestStore、`request_latest`、`wait_for_peers`、暂停时回答空 | §10.1 的 Rust 测试；CLI 回环 | 1.5 |
-| T2 | 核心：`sync::decide` 和表格单测 | 全部组合覆盖 | 1 |
-| T3 | 核心：`DiscoveryBackend` 抽象、iOS `dnssd` 后端、`DiscoveryDenied` | 其他平台行为不变（两节点 e2e 照过）；iOS 目标编译；T0 的模拟器验证复跑 | 1.5 |
+| T0 | 探针：① Rust 经 `dns_sd` 在 iOS 模拟器上注册和发现，拿到 CLI 对端；② 模拟器上查 `UIPasteboard.types` 和 `changeCount` 不弹框；③ Android CI 模拟器 + 宿主 CLI 经 `10.0.2.2` 直连跑通；④ Android 模拟器上 `FileProvider` 图片写入剪贴板后能被读出；⑤（U5 同意时）开发证书签名的 iPhone 对真实桌面：Bonjour 注册、发现、连接，本地网络权限未决定 / 拒绝 / 恢复三种状态分别上报，退后台后服务注销，前台期间 Wi‑Fi 恢复后重新发现 | 结果写进 `docs/v0.5.0/test-record.md`；影响 M7 的结论回写本文 | 2 |
+| T1 | 核心：摘要和取内容四条消息、capability、LatestStore（原始来源和复制时刻、作废、16 MiB 规则、宿主现读）、`foreground_pull`（单一截止时间）、`fetch_latest`、`dial_all`、`SendReport`、`sensitive` 字段 | §10.1 的 Rust 测试；CLI 回环 | 2.5 |
+| T2 | 核心：`sync::decide` 和表格单测 | 全部组合覆盖 | 1.5 |
+| T3 | 核心：`DiscoveryBackend` 抽象、iOS `dnssd` 后端、权限状态上报 | 其他平台行为不变（两节点 e2e 照过）；iOS 目标编译；T0 的模拟器验证复跑 | 2 |
 | T4 | FFI、JNI、embed JSON、CLI（§4.5、§4.6） | 头文件只加不改；CLI `@latest` 回环 | 1 |
 | T5 | 桌面 v0.5.0（§8），含敏感跳过（M14） | 桌面全部测试；CLI 对桌面 `@latest` | 1 |
 | T6 | Android：清理、存储、生命周期、剪贴板实现、前台同步编排 | 单元测试；模拟器测试 | 2 |
@@ -410,7 +488,7 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | T11 | 打包：APK；iPhone 用开发证书构建，写清经 Xcode 安装到真机的步骤（M15） | APK artifact；能装到真机的开发构建 | 0.5 |
 | T12 | 文档同步（§12）；重新生成 xcframework 和 jniLibs 并提交；整理手动测试清单 | 文档和代码一致；清单交付 | 1 |
 
-合计约 **19 天**（按 U1 选 A）。T1–T5 只涉及 Rust 和桌面，不依赖 U1，可以先开工；T6–T9 等 U1 定了再开始。
+合计约 **21.5 天**（按 U1 选 A）。T1–T5 只涉及 Rust 和桌面，不依赖 U1；但要等本分支变基到含 v0.4.0 的 `main` 之后再开始（T0 的探针可以先做）。T6–T9 等 U1 定了再开始。
 
 ---
 
@@ -440,14 +518,26 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | iOS 的「允许粘贴」设成「询问」时，每次手机剪贴板变了都弹框 | 体验差 | 首次引导说明并提供设置入口（§6.3）；只在 `changeCount` 变了时才读 |
 | iOS 没有查询粘贴权限的接口，只能从读结果推断 | 误判只收不发 | 推断只在「有内容但读出空」时成立；每次会话重新判断 |
 | 苹果以后把 `types` 查询也纳入弹框 | 敏感判断会触发弹框 | 敏感判断和读内容放在同一时刻执行（变了才查），最多多一次弹框；真机清单里每个系统大版本复测 |
-| `dns_sd` 在 Rust 里接入的工作量超出预期 | T3 延期 | T0 先做探针；退路见 §4.4 |
+| `dns_sd` 在 Rust 里接入的工作量超出预期 | T3 延期 | T0 先做探针；退路见 §4.6 |
 | 手机没有转发，推送时没连上的设备收不到 | 有设备漏收 | 等设备到齐（M12）；胶囊显示实际发出的设备数 |
 | Android 后续版本加入本地网络权限 | 发现失败 | targetSdk 35 不受影响；升级 targetSdk 时跟进 |
 | Android 12+ 读剪贴板的系统提示 | 每次本机有新复制、打开 App 时出现一次 | 只在描述时间戳变了时才读；在 03 文档里说明这是系统行为 |
-| 混用 v0.4.0 桌面 | 拉不到那台桌面之前的内容 | §3.5；桌面一起升级到 v0.5.0 |
+| 混用 v0.4.0 桌面 | 拉不到那台桌面之前的内容；敏感内容不发给它 | §3.5；桌面一起升级到 v0.5.0 |
+| 2.5 秒内设备没到齐 | 漏掉没连上的设备的最新一条 | 对端一上线就请求；手机总是主动拨号；超时后点胶囊重试 |
+| 手机之间拉取 16 MiB 以上的图片 | 拉不到，显示「太大无法拉取」 | 手机不替别人读剪贴板（会弹框）；桌面可以现读，所以电脑上的大图不受影响 |
 
 ---
 
 ## 14. 复核记录
 
-（复核后填写。）
+单轮复核（基于 `d19f521`）提出 7 项必改，都已处理：
+
+| # | 问题 | 处理位置 |
+|---|---|---|
+| 1 | 3 秒内完成前台同步需要改调度；手机 ID 较大时要等桌面拨号 | §4.2 单一截止时间、对端上线即请求；§4.3 `dial_all` |
+| 2 | 同一轮同步可能有两个写入方；入组标记和「已处理」进度要分开记录 | §4.5 `SyncState`、规则 4 和 9；§5.2 执行前复核、只推进完成的部分；§5.3 实时消息缓冲；§6.3 空和被拒分开、系统粘贴控件兜底 |
+| 3 | `age_ms` 要对应原始复制，转手后不能重新计时；去重要按版本 | §3.2、§3.3、§4.1；§4.5 规则 2 按版本判断；Android 时间 2 秒以内让用户选 |
+| 4 | 拉取上限和内存预算要一起定；发送台数要按实际 | §3.1 摘要 + 取内容两步；§3.3 16 MiB 以上桌面现读；§4.4 `SendReport` |
+| 5 | 敏感内容的手动发送要约束接收方；Android 低版本标记；组码 | §5.5；§7.3 用字符串键；§8 |
+| 6 | 发现和权限要在真机上提前验证；退路不能用测试钩子 | §1.2 U5、T0 ⑤；§4.6 权限状态分开、正式 FFI 退路 |
+| 7 | 代码任务要基于含 v0.4.0 的代码；测试入口和混合版本测试要说清 | 文首基线说明、§11；§4.7 测试入口和符号检查；§10.2 |
