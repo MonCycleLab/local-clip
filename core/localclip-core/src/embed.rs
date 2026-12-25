@@ -66,6 +66,10 @@ enum EventJson<'a> {
         /// base64-encoded image bytes.
         data_b64: String,
     },
+    LatestReadRequested {
+        req_id: u64,
+        hash: &'a str,
+    },
 }
 
 /// Encode a [`NodeEvent`] as a JSON string for delivery to a host runtime.
@@ -90,6 +94,7 @@ pub fn event_to_json(evt: &NodeEvent) -> String {
             seq,
             content_hash,
             payload,
+            ..
         } => match payload {
             ClipPayload::Text { text } => EventJson::ClipReceivedText {
                 from,
@@ -123,6 +128,7 @@ pub fn event_to_json(evt: &NodeEvent) -> String {
                 content_hash,
             },
         },
+        NodeEvent::LatestReadRequested { req_id, hash } => EventJson::LatestReadRequested { req_id: *req_id, hash },
     };
     serde_json::to_string(&json).unwrap_or_default()
 }

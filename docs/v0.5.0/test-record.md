@@ -124,3 +124,28 @@ PROBE reader_decoded ok 64x48
 - `ci.yml` 的 push 触发加上 `0.5.0` 分支（原来只有 `0.4.0`，本分支的推送不跑 CI）。
 - 新增 `android-probe` 任务（③ ④）。T10 做正式的 Android 任务时替换它。
 - 私有地址检查放行 `10.0.2.2`（只放行这一个地址）：它是 Android 模拟器里宿主机的固定别名，plan §10.2 和测试脚本都要写它。不放行的话，本分支已有的 plan.md 就过不了这项检查。
+
+## T1 核心：取最新一条、前台拉取、发送结果、dial_all
+
+### 实现要点
+
+- `protocol.rs`：`LatestRequest` / `LatestReply` / `LatestFetch` / `LatestContent`（字段按 plan §3.1）；`ClipUpdate` 增加可选的 `sensitive`、`source_instance`（默认值不序列化，v0.4.0 收到的还是旧格式）；Hello 声明 `["latest", "sensitive"]`。
+- `latest.rs`（新）：`LatestEntry`（原始来源、实例、序号、哈希、复制时刻；16 MiB 以内留内容，超过只留元数据，桌面 `HostRead`、手机不可拉取），以及 `AppliedMeta`、`LatestCandidate`、`PullResult`、`FetchResult`、`SendReport`。
+- `node.rs`：`set_latest_local` / `set_latest_applied` / `invalidate_latest` / `answer_latest_read`；`foreground_pull`（单一截止时间，对端一上线就发请求，已知设备都回复或到截止时间结束）；`fetch_latest`；`broadcast_text_v2` / `broadcast_image_v2`（等最多 2 秒，按会话统计 `written` / `queued_only` / `failed` / `skipped_no_cap`；敏感内容只发给声明了 `sensitive` 的对端，不进当前这一条）；`dial_all`；`NodeEvent::ClipReceived` 增加 `source_instance`、`sensitive`，新增 `NodeEvent::LatestReadRequested`。
+- 本机复制的「当前这一条」和它的广播共用一个序号，不论宿主先记录还是先发送。
+- 收发回答的配对：回答必须来自发请求的那台设备、`req_id` 匹配、类型对得上，否则丢弃；会话断开时等待它的请求立即结束。
+- CLI：stdin 每行同时作为本机复制（`set_latest_local`）；新增 `@latest`、`@sensitive <文本>`。新增 `scripts/smoke_latest.sh`，CI 的 core 任务里跑。
+- 其他调用方（FFI、JNI、桌面、探针）只补了 `dial_all: false` 和新事件的空分支，行为不变。
+
+### 命令与结果（本机）
+
+| 命令 | 结果 |
+|---|---|
+| `cd core && cargo test --workspace` | 60 passed（其中 T1 新增 22 个：`node` 18、`protocol` 2、`latest` 2） |
+| `cd core && cargo test --test two_node -- --ignored` | 1 passed |
+| `cd core && cargo build --target aarch64-apple-ios-sim -p localclip-ffi` | 通过 |
+| `cd desktop/src-tauri && cargo test` | 57 passed, 6 ignored |
+| `scripts/smoke_latest.sh`（mDNS 和 `LOCALCLIP_SMOKE_LOOPBACK=1` 各一次） | PASS：B 拉到 A 的内容，`age_ms` 约 2020（复制后约 2 秒拉取）；反向同样；暂停的节点回答空 |
+| `scripts/smoke_two_processes.sh`、`scripts/smoke_reconnect_kick.sh` | PASS |
+
+原有测试 `unknown_messages_do_not_break_the_session` 原来用 `LatestRequest` 当「未知消息」，现在它是已知类型，改用 `FileOffer`。

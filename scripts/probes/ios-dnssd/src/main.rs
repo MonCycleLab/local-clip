@@ -217,6 +217,7 @@ fn main() {
             platform: Some("ios".into()),
             app_version: "0.5.0-probe".into(),
             paused: false,
+            dial_all: false,
         }))
         .expect("node start");
     probe("node_start", "ok");

@@ -42,6 +42,7 @@ async fn two_nodes_propagate_a_text_clip() {
         platform: Some("cli".into()),
         app_version: "test".into(),
         paused: false,
+        dial_all: false,
     })
     .await
     .expect("start A");
@@ -55,6 +56,7 @@ async fn two_nodes_propagate_a_text_clip() {
         platform: Some("cli".into()),
         app_version: "test".into(),
         paused: false,
+        dial_all: false,
     })
     .await
     .expect("start B");

@@ -15,6 +15,15 @@ pub const CHANNEL_CONTROL: &str = "control";
 
 pub type DeviceId = String;
 
+/// `Hello.capabilities` entry: answers `LatestRequest` / `LatestFetch`
+/// (v0.5.0 plan §3).
+pub const CAP_LATEST: &str = "latest";
+/// `Hello.capabilities` entry: understands `ClipUpdate.sensitive` (does not
+/// store or forward such content, plan §5.5).
+pub const CAP_SENSITIVE: &str = "sensitive";
+/// Capabilities this build announces in its Hello.
+pub const OUR_CAPABILITIES: &[&str] = &[CAP_LATEST, CAP_SENSITIVE];
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum Message {
@@ -36,7 +45,8 @@ pub enum Message {
         /// Connection purpose. Only [`CHANNEL_CONTROL`] is accepted for now.
         #[serde(default)]
         channel: String,
-        /// Optional features (reserved: `"latest"`, `"files"`). Empty for now.
+        /// Optional features: [`CAP_LATEST`], [`CAP_SENSITIVE`] (`"files"`
+        /// reserved). Unknown entries are ignored.
         #[serde(default)]
         capabilities: Vec<String>,
         /// Random per `Node::start`. A new value from an already-connected
@@ -53,6 +63,35 @@ pub enum Message {
         /// loopback suppression.
         content_hash: String,
         payload: ClipPayload,
+        /// One-off manual send of content the sender classified as sensitive
+        /// (plan §5.5). Receivers write it but never store or forward it.
+        #[serde(default, skip_serializing_if = "is_false")]
+        sensitive: bool,
+        /// `instance_id` of `source` when it copied this (plan §3.6). Empty
+        /// from v0.4.0 senders.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        source_instance: String,
+    },
+    /// Ask for metadata of the peer's current clip (plan §3.1). Only sent to
+    /// peers announcing [`CAP_LATEST`].
+    LatestRequest { req_id: u64 },
+    /// Answer to [`Message::LatestRequest`]; `item` is `None` when the peer
+    /// has no current clip, is paused, or the clip is sensitive.
+    LatestReply {
+        req_id: u64,
+        item: Option<LatestSummary>,
+    },
+    /// Fetch the content of exactly the clip a summary named.
+    LatestFetch {
+        req_id: u64,
+        source: DeviceId,
+        source_seq: u64,
+    },
+    /// Answer to [`Message::LatestFetch`]. `payload` is set only for `ok`.
+    LatestContent {
+        req_id: u64,
+        result: FetchStatus,
+        payload: Option<ClipPayload>,
     },
     /// Application-level heartbeat. Lets a peer detect a silently-dead
     /// connection (e.g. Wi-Fi dropped without a TCP FIN) within a bounded time.
@@ -61,6 +100,45 @@ pub enum Message {
     /// Read loops log and ignore it instead of dropping the connection.
     #[serde(other)]
     Unknown,
+}
+
+/// Metadata of a device's current clip, as sent in `LatestReply`
+/// (plan §3.1). Never carries content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LatestSummary {
+    /// Device that originally copied this content.
+    pub source: DeviceId,
+    /// That device's sequence number for the copy.
+    pub source_seq: u64,
+    /// That device's `instance_id` at the time of the copy.
+    pub source_instance: String,
+    /// Hex SHA-256 of the payload bytes, as in `ClipUpdate`.
+    pub content_hash: String,
+    /// `"text"` or `"image"`.
+    pub kind: String,
+    pub bytes: u64,
+    /// Milliseconds since the original copy, by the answerer's monotonic
+    /// clock (plan §3.2). `None` if unknown.
+    pub age_ms: Option<u64>,
+    /// Whether `LatestFetch` can return the content.
+    pub fetchable: bool,
+}
+
+/// `LatestContent.result`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FetchStatus {
+    Ok,
+    /// The answerer's current clip is no longer the one asked for.
+    Gone,
+    TooLarge,
+    /// The content exists but can't be provided right now (host read failed
+    /// or timed out, permission, paused).
+    Unavailable,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 /// Maximum raw image size we'll put on the wire. Sized to cover full-screen
@@ -92,6 +170,25 @@ pub enum ClipPayload {
 }
 
 impl ClipPayload {
+    /// `"text"` / `"image"` / `"unknown"` (the `kind` tag).
+    pub fn kind(&self) -> &'static str {
+        match self {
+            ClipPayload::Text { .. } => "text",
+            ClipPayload::Image { .. } => "image",
+            ClipPayload::Unknown => "unknown",
+        }
+    }
+
+    /// Length of the bytes [`ClipPayload::raw_bytes`] would return, without
+    /// copying them.
+    pub fn raw_len(&self) -> usize {
+        match self {
+            ClipPayload::Text { text } => text.len(),
+            ClipPayload::Image { data, .. } => data.len(),
+            ClipPayload::Unknown => 0,
+        }
+    }
+
     /// The canonical bytes used for content hashing / dedup.
     pub fn raw_bytes(&self) -> Vec<u8> {
         match self {
@@ -187,6 +284,8 @@ pub fn make_text_update(source: &DeviceId, seq: u64, text: String) -> Message {
         timestamp_ms: unix_ms(),
         content_hash: hex::encode(hash),
         payload: ClipPayload::Text { text },
+        sensitive: false,
+        source_instance: String::new(),
     }
 }
 
@@ -212,10 +311,13 @@ pub fn make_image_update(
             height,
             data,
         },
+        sensitive: false,
+        source_instance: String::new(),
     }
 }
 
-fn unix_ms() -> u64 {
+/// Wall clock in ms since the Unix epoch (0 if the clock is before it).
+pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
@@ -270,8 +372,73 @@ mod tests {
 
     #[test]
     fn unknown_message_type_parses_as_unknown() {
-        let m: Message = serde_json::from_str(r#"{"type":"LatestRequest","extra":1}"#).unwrap();
+        let m: Message = serde_json::from_str(r#"{"type":"FileOffer","extra":1}"#).unwrap();
         assert!(matches!(m, Message::Unknown));
+    }
+
+    #[test]
+    fn latest_messages_roundtrip_with_spec_field_names() {
+        let item = LatestSummary {
+            source: "dev-a".into(),
+            source_seq: 1734,
+            source_instance: "00ff".into(),
+            content_hash: "ab".into(),
+            kind: "text".into(),
+            bytes: 12345,
+            age_ms: Some(4200),
+            fetchable: true,
+        };
+        let cases = [
+            (Message::LatestRequest { req_id: 17 }, r#"{"type":"LatestRequest","req_id":17}"#.to_string()),
+            (
+                Message::LatestReply { req_id: 17, item: Some(item.clone()) },
+                r#"{"type":"LatestReply","req_id":17,"item":{"source":"dev-a","source_seq":1734,"source_instance":"00ff","content_hash":"ab","kind":"text","bytes":12345,"age_ms":4200,"fetchable":true}}"#.to_string(),
+            ),
+            (Message::LatestReply { req_id: 3, item: None }, r#"{"type":"LatestReply","req_id":3,"item":null}"#.to_string()),
+            (
+                Message::LatestFetch { req_id: 18, source: "dev-a".into(), source_seq: 1734 },
+                r#"{"type":"LatestFetch","req_id":18,"source":"dev-a","source_seq":1734}"#.to_string(),
+            ),
+            (
+                Message::LatestContent { req_id: 18, result: FetchStatus::Gone, payload: None },
+                r#"{"type":"LatestContent","req_id":18,"result":"gone","payload":null}"#.to_string(),
+            ),
+        ];
+        for (msg, json) in cases {
+            assert_eq!(serde_json::to_string(&msg).unwrap(), json);
+            let back: Message = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&back).unwrap(), json);
+        }
+        let ok = r#"{"type":"LatestContent","req_id":5,"result":"ok","payload":{"kind":"text","text":"hi"}}"#;
+        match serde_json::from_str::<Message>(ok).unwrap() {
+            Message::LatestContent { result: FetchStatus::Ok, payload: Some(ClipPayload::Text { text }), .. } => {
+                assert_eq!(text, "hi")
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+
+    #[test]
+    fn clip_update_new_fields_are_optional_both_ways() {
+        // v0.4.0 sender: no sensitive / source_instance.
+        let old = r#"{"type":"ClipUpdate","source":"a","seq":1,"timestamp_ms":2,"content_hash":"00","payload":{"kind":"text","text":"x"}}"#;
+        match serde_json::from_str::<Message>(old).unwrap() {
+            Message::ClipUpdate { sensitive, source_instance, .. } => {
+                assert!(!sensitive);
+                assert!(source_instance.is_empty());
+            }
+            other => panic!("unexpected {other:?}"),
+        }
+        // Default values are not serialized, so v0.4.0 receivers see the old shape.
+        let plain = serde_json::to_string(&make_text_update(&"a".to_string(), 1, "x".into())).unwrap();
+        assert!(!plain.contains("sensitive") && !plain.contains("source_instance"));
+        let mut m = make_text_update(&"a".to_string(), 1, "x".into());
+        if let Message::ClipUpdate { sensitive, source_instance, .. } = &mut m {
+            *sensitive = true;
+            *source_instance = "0011".into();
+        }
+        let s = serde_json::to_string(&m).unwrap();
+        assert!(s.contains(r#""sensitive":true"#) && s.contains(r#""source_instance":"0011""#));
     }
 
     #[test]

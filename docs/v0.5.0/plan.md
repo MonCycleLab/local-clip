@@ -141,8 +141,9 @@ docs/                    见 §12
 
 ### 4.1 LatestStore
 - `Node` 持有 `LatestStore { source, source_instance, source_seq, hash, kind, bytes, payload: Option<Arc<ClipPayload>>, copied_at: Instant, fetch: Inline | HostRead | None }`。
-- 宿主调用 `node.set_latest_local(payload)`（本机复制，不论有没有设备在线）或 `node.set_latest_applied(update_meta, payload, copied_at)`（远端内容写入成功后）。核心自己收到 `ClipUpdate` 时不设置，以宿主写剪贴板成功为准。
+- 宿主调用 `node.set_latest_local(payload)`（本机复制，不论有没有设备在线）或 `node.set_latest_applied(meta, payload)`（远端内容写入成功后；`meta` 是 `AppliedMeta { source, source_instance, source_seq, age_ms }`，`age_ms` 是原始复制距调用时多久：实时收到的为 0，拉取来的为「现在 − 候选的 `copied_at_ms`」）。核心自己收到 `ClipUpdate` 时不设置，以宿主写剪贴板成功为准。
 - `node.invalidate_latest()`：换组、暂停时调用。
+- 超过 16 MiB 时用哪种方式由平台决定：`platform` 为 `ios` / `android` 时不可拉取（`None`），其他平台为 `HostRead`。
 - 桌面的 `HostRead`：核心收到 `LatestFetch` 且内容不在内存时，发出 `NodeEvent::LatestReadRequested { req_id, hash }`，宿主读剪贴板、核对归一化哈希后调用 `node.answer_latest_read(req_id, Option<payload>)`；2 秒内没答复就回 `unavailable`。
 
 ### 4.2 前台拉取（单一截止时间）
@@ -158,9 +159,16 @@ impl Node {
 }
 pub struct PullResult {
     pub online: Vec<PeerInfo>,              // 截止时在线的设备
-    pub candidates: Vec<LatestSummary>,     // 只有元数据，不带 payload
+    pub candidates: Vec<LatestCandidate>,   // 只有元数据，不带 payload
     pub without_latest: usize,              // 在线但不支持 latest 的设备数（v0.4.0）
     pub missing_known: Vec<DeviceId>,       // 已知但没回复的设备
+}
+pub struct LatestCandidate {
+    pub from: DeviceId,                     // 回答的设备（向它取内容）
+    pub from_name: String,
+    pub summary: LatestSummary,             // JSON 里平铺
+    pub copied_at_ms: Option<u64>,          // 换算到本机墙钟的原始复制时间（§3.2）；age_ms 为空时为 None
+    pub rtt_ms: u64,
 }
 ```
 - 截止时间：从 App 回到前台算起 **2.5 秒**结束拉取，留出 0.5 秒给决策和读写，满足 PRD「3 秒内」。
@@ -172,7 +180,7 @@ pub struct PullResult {
 - 桌面不变。
 
 ### 4.4 发送结果
-- `broadcast_*` 增加返回值 `SendReport { written: usize, queued_only: usize, failed: usize, skipped_no_cap: usize }`：`written` 是 2 秒内帧已写进 socket 的会话数，`queued_only` 是超时仍在队列里的，`failed` 是写失败的。胶囊的「已发出到 N 台」用 `written`；`written = 0` 时显示不可用并可重试，不显示「已发出」。
+- 新增 `broadcast_text_v2` / `broadcast_image_v2`（带 `sensitive` 参数），返回 `SendReport { written: usize, queued_only: usize, failed: usize, skipped_no_cap: usize }`：`written` 是 2 秒内帧已写进 socket 的会话数，`queued_only` 是超时仍在队列里的，`failed` 是写失败的。胶囊的「已发出到 N 台」用 `written`；`written = 0` 时显示不可用并可重试，不显示「已发出」。原来的 `broadcast_text` / `broadcast_image` 不变（不等写入结果），桌面和 v1 的 C/JNI 函数照旧用。
 
 ### 4.5 `sync::decide`（纯函数，只吃元数据）
 

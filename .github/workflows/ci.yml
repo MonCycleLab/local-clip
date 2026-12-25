@@ -109,6 +109,9 @@ jobs:
       - name: Smoke — reconnect + kick
         run: ../scripts/smoke_reconnect_kick.sh
 
+      - name: Smoke — latest (v0.5.0)
+        run: ../scripts/smoke_latest.sh
+
       # v1 CLI from ca7e24e, built by the script itself on a cache miss.
       - name: Cache v1 CLI
         uses: actions/cache@v4

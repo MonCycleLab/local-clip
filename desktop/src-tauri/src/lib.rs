@@ -288,6 +288,9 @@ impl ControllerInner {
                 let mut o = self.peers.lock().unwrap();
                 o.generation == generation && o.incompatible.remove(&device_id).is_some()
             }
+            // Only fires after set_latest_* with large content; the desktop
+            // starts recording the current clip in v0.5.0 T5.
+            NodeEvent::LatestReadRequested { .. } => false,
             NodeEvent::ClipReceived { from, from_name, payload, .. } => {
                 let platform = {
                     let o = self.peers.lock().unwrap();

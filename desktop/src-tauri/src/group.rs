@@ -316,6 +316,7 @@ impl<N: NodeOps> Group<N> {
             platform: self.platform.clone(),
             app_version: self.app_version.clone(),
             paused: st.paused,
+            dial_all: false,
         };
         info!(device = %st.device_id, group = gid4(&st.group_id), "starting node");
         match self.ops.start(cfg).await {

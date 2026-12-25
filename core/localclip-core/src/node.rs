@@ -8,14 +8,19 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand::{rngs::OsRng, RngCore};
 use thiserror::Error;
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::{mpsc, watch, Mutex, RwLock};
+use serde::Serialize;
+use tokio::sync::{mpsc, oneshot, watch, Mutex, Notify, RwLock};
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::crypto::{self, GroupFingerprint, Psk};
 use crate::discovery::{self, DiscoveryEvent, DiscoveryHandle};
-use crate::protocol::{self, ClipPayload, DeviceId, LoopbackGuard, Message};
+use crate::latest::{
+    self, AppliedMeta, FetchMode, FetchResult, LatestCandidate, LatestEntry, PullResult, SendReport,
+    HOST_READ_TIMEOUT, SEND_REPORT_WAIT,
+};
+use crate::protocol::{self, ClipPayload, DeviceId, FetchStatus, LatestSummary, LoopbackGuard, Message};
 use crate::transport;
 
 /// How often the writer task emits a heartbeat ping.
@@ -70,6 +75,9 @@ pub struct NodeConfig {
     pub app_version: String,
     /// Start paused (sync switch off): online, but nothing sent or applied.
     pub paused: bool,
+    /// Dial every discovered same-group peer, whatever the device-id order
+    /// (phones, v0.5.0 plan §4.3 / M12). Desktops leave it off.
+    pub dial_all: bool,
     /// Unit tests only: skip mDNS. Many daemons on one machine flood each
     /// other and make timing-based tests flaky; fake-peer tests don't need it.
     #[cfg(test)]
@@ -92,7 +100,7 @@ pub fn default_platform() -> &'static str {
 }
 
 /// Information about a peer currently known to us.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PeerInfo {
     pub device_id: DeviceId,
     pub device_name: String,
@@ -128,6 +136,20 @@ pub enum NodeEvent {
         /// Hex SHA-256 of the payload bytes, as sent by the peer.
         content_hash: String,
         payload: ClipPayload,
+        /// The source's `instance_id` for this copy (empty from v0.4.0).
+        source_instance: String,
+        /// One-off manual send of sensitive content (plan §5.5): write it,
+        /// but don't store it, list it, log it or pass it on.
+        sensitive: bool,
+    },
+    /// A peer fetches the current clip, which is over the in-memory limit
+    /// (plan §3.3 / §4.1): read the clipboard, check it still is the clip
+    /// with this normalized hash, then call [`Node::answer_latest_read`]
+    /// with `req_id` within 2 s.
+    LatestReadRequested {
+        req_id: u64,
+        /// Hex content hash recorded for the current clip.
+        hash: String,
     },
 }
 
@@ -155,7 +177,9 @@ struct PeerSlot {
     info: PeerInfo,
     /// Outgoing sender to the peer's writer task. `None` once the peer
     /// disconnects.
-    outbox: Option<mpsc::UnboundedSender<Message>>,
+    outbox: Option<mpsc::UnboundedSender<Outgoing>>,
+    /// The peer's `Hello.capabilities`.
+    capabilities: Vec<String>,
     /// Identifies the run_peer_session that owns this slot. Stale sessions
     /// (e.g. dropped duplicate connections) must not touch a slot whose id has
     /// moved on, otherwise their cleanup wipes the live session's outbox.
@@ -169,6 +193,38 @@ struct PeerSlot {
     cancel: CancellationToken,
     /// Closes (sender dropped) once the session's reader and writer are done.
     done: watch::Receiver<()>,
+}
+
+/// A message queued for a peer's writer. `ack`, if set, learns whether the
+/// frame reached the socket (v2 broadcasts, plan §4.4); dropping it unsent
+/// means it didn't.
+struct Outgoing {
+    msg: Message,
+    ack: Option<oneshot::Sender<bool>>,
+}
+
+impl Outgoing {
+    fn plain(msg: Message) -> Self {
+        Self { msg, ack: None }
+    }
+}
+
+/// An outstanding `LatestRequest` / `LatestFetch` we sent.
+struct Pending {
+    /// Only an answer from this peer counts.
+    peer: DeviceId,
+    sent_at: Instant,
+    tx: PendingTx,
+}
+
+enum PendingTx {
+    /// For a foreground pull: (peer, item, round trip).
+    Reply(mpsc::UnboundedSender<(DeviceId, Option<LatestSummary>, Duration)>),
+    Content(oneshot::Sender<(FetchStatus, Option<ClipPayload>)>),
+}
+
+fn has_cap(caps: &[String], cap: &str) -> bool {
+    caps.iter().any(|c| c == cap)
 }
 
 /// A same-group device that speaks another protocol version.
@@ -227,6 +283,24 @@ struct Inner {
     dialing: std::sync::Mutex<HashSet<DeviceId>>,
     /// Sync switch off: nothing is sent, received clips are dropped.
     paused: AtomicBool,
+    /// [`NodeConfig::dial_all`].
+    dial_all: bool,
+    /// How the current clip is offered when over the in-memory limit:
+    /// re-read by the host (desktop) or not at all (phone), plan §3.3.
+    large_latest: FetchMode,
+    /// The current clip (plan §3.3). `None` until the host reports one.
+    latest: std::sync::Mutex<Option<LatestEntry>>,
+    /// Hash and seq of the last local broadcast, so `set_latest_local` and
+    /// the broadcast of the same copy share one seq whatever their order.
+    last_local_sent: std::sync::Mutex<Option<(String, u64)>>,
+    /// Our outstanding latest requests by `req_id`.
+    pending: std::sync::Mutex<HashMap<u64, Pending>>,
+    next_req_id: AtomicU64,
+    /// Host reads in progress for `LatestFetch` ([`NodeEvent::LatestReadRequested`]).
+    host_reads: std::sync::Mutex<HashMap<u64, oneshot::Sender<Option<ClipPayload>>>>,
+    next_read_id: AtomicU64,
+    /// Woken whenever a session registers (foreground pull asks new peers).
+    peers_changed: Notify,
     /// `test-support` only: loopback peers dialed by address, skipping mDNS
     /// (CI runners without multicast). Value: a dial/session is running.
     #[cfg(feature = "test-support")]
@@ -296,6 +370,7 @@ impl Node {
         };
 
         let (events_tx, events_rx) = mpsc::unbounded_channel();
+        let is_phone = platform == "ios" || platform == "android";
         let mut instance = [0u8; 8];
         OsRng.fill_bytes(&mut instance);
 
@@ -318,6 +393,19 @@ impl Node {
             next_session_id: AtomicU64::new(1),
             dialing: std::sync::Mutex::new(HashSet::new()),
             paused: AtomicBool::new(cfg.paused),
+            dial_all: cfg.dial_all,
+            large_latest: if is_phone {
+                FetchMode::None
+            } else {
+                FetchMode::HostRead
+            },
+            latest: std::sync::Mutex::new(None),
+            last_local_sent: std::sync::Mutex::new(None),
+            pending: std::sync::Mutex::new(HashMap::new()),
+            next_req_id: AtomicU64::new(1),
+            host_reads: std::sync::Mutex::new(HashMap::new()),
+            next_read_id: AtomicU64::new(1),
+            peers_changed: Notify::new(),
             cancel: CancellationToken::new(),
             tasks: std::sync::Mutex::new(Some(JoinSet::new())),
             discovery: std::sync::Mutex::new(discovery_handle),
@@ -478,6 +566,102 @@ impl Node {
         data: Vec<u8>,
     ) -> Result<(), BroadcastError> {
         self.inner.broadcast_image(format, width, height, data).await
+    }
+
+    /// Like [`Node::broadcast_text`], but waits up to 2 s for the frames to
+    /// reach the sockets and reports per-session results (plan §4.4).
+    /// `sensitive`: one-off manual send of sensitive content (plan §5.5),
+    /// only to peers announcing `sensitive`; it never becomes the current
+    /// clip. All zeros when paused or suppressed as a loopback.
+    pub async fn broadcast_text_v2(&self, text: String, sensitive: bool) -> Result<SendReport, BroadcastError> {
+        self.inner.broadcast(ClipPayload::Text { text }, sensitive, true).await
+    }
+
+    /// Image counterpart of [`Node::broadcast_text_v2`].
+    pub async fn broadcast_image_v2(
+        &self,
+        format: String,
+        width: u32,
+        height: u32,
+        data: Vec<u8>,
+        sensitive: bool,
+    ) -> Result<SendReport, BroadcastError> {
+        self.inner.broadcast(ClipPayload::Image { format, width, height, data }, sensitive, true).await
+    }
+
+    /// The host saw a local copy (plan §4.1): make it the current clip, with
+    /// this device as source and now as the copy time. Call it for every
+    /// local copy, also with nobody online. Not for sensitive content, the
+    /// host's own writes or read-backs of applied content (D27).
+    pub fn set_latest_local(&self, payload: ClipPayload) {
+        if matches!(payload, ClipPayload::Unknown) {
+            return;
+        }
+        let inner = &self.inner;
+        let hash = hex::encode(latest::payload_hash(&payload));
+        let seq = inner.local_seq_for(&hash);
+        let mut cur = inner.latest.lock().unwrap();
+        if let Some(e) = cur.as_ref() {
+            if e.source == inner.device_id && e.source_instance == inner.instance_id && e.source_seq == seq {
+                return; // already the current clip; keep its copy time
+            }
+        }
+        *cur = Some(LatestEntry::new(
+            inner.device_id.clone(),
+            inner.instance_id.clone(),
+            seq,
+            payload,
+            Instant::now(),
+            inner.large_latest,
+        ));
+    }
+
+    /// Remote content was written to the local clipboard (plan §4.1): make it
+    /// the current clip, keeping the original source, version and copy time.
+    /// Not for sensitive content.
+    pub fn set_latest_applied(&self, meta: AppliedMeta, payload: ClipPayload) {
+        if matches!(payload, ClipPayload::Unknown) {
+            return;
+        }
+        let now = Instant::now();
+        let copied_at = now.checked_sub(Duration::from_millis(meta.age_ms)).unwrap_or(now);
+        *self.inner.latest.lock().unwrap() = Some(LatestEntry::new(
+            meta.source,
+            meta.source_instance,
+            meta.source_seq,
+            payload,
+            copied_at,
+            self.inner.large_latest,
+        ));
+    }
+
+    /// Forget the current clip (group switch, pause; plan §4.1).
+    pub fn invalidate_latest(&self) {
+        *self.inner.latest.lock().unwrap() = None;
+    }
+
+    /// Answer a [`NodeEvent::LatestReadRequested`]: `Some` with the clipboard
+    /// content if it still is that clip, `None` if not or unreadable.
+    pub fn answer_latest_read(&self, req_id: u64, payload: Option<ClipPayload>) {
+        if let Some(tx) = self.inner.host_reads.lock().unwrap().remove(&req_id) {
+            let _ = tx.send(payload);
+        }
+    }
+
+    /// One foreground pull (plan §4.2). Every peer announcing `latest` gets
+    /// a `LatestRequest` as soon as it is online, including peers that come
+    /// online during the pull. Ends when every device in `known` answered
+    /// (online v0.4.0 devices count as answered), or, with `known` empty,
+    /// at the first answer; at the latest at `deadline`. Metadata only.
+    pub async fn foreground_pull(&self, known: &[DeviceId], deadline: Instant) -> PullResult {
+        self.inner.foreground_pull(known, deadline).await
+    }
+
+    /// Fetch the content of the clip `(source, source_seq)` from `from`,
+    /// waiting at most `timeout` (plan §4.2). The answerer replies `gone` if
+    /// its current clip changed meanwhile.
+    pub async fn fetch_latest(&self, from: &str, source: &str, source_seq: u64, timeout: Duration) -> FetchResult {
+        self.inner.fetch_latest(from, source, source_seq, timeout).await
     }
 
     /// Pause / resume syncing (plan §4.2). While paused the node stays online
@@ -645,8 +829,9 @@ impl Inner {
     /// peer isn't blocked, and we don't already have a live connection.
     async fn maybe_dial(self: Arc<Self>, peer_id: DeviceId, addr: PeerAddr) {
         // Tie-break: only the lexicographically smaller id initiates, so we
-        // don't form two crossed connections.
-        if self.device_id >= peer_id {
+        // don't form two crossed connections. Phones (`dial_all`) always
+        // dial; a crossed duplicate is resolved by the D36 rule (plan §4.3).
+        if peer_id == self.device_id || (!self.dial_all && self.device_id >= peer_id) {
             return;
         }
         if self.blocklist.read().await.contains(&peer_id) {
@@ -711,32 +896,7 @@ impl Inner {
     }
 
     async fn broadcast_text(&self, text: String) -> Result<(), BroadcastError> {
-        if self.is_paused() {
-            debug!("paused; not broadcasting text");
-            return Ok(());
-        }
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        let msg = protocol::make_text_update(&self.device_id, seq, text);
-        // Text has no size cap of its own; the frame cap applies. Refuse up
-        // front instead of failing (and dropping the session) in the writer.
-        let frame = json_len(&msg).saturating_add(transport::FRAME_OVERHEAD);
-        if frame > transport::MAX_FRAME_BYTES {
-            warn!(frame_bytes = frame, "text exceeds frame cap; not broadcasting");
-            return Err(BroadcastError::TooLarge { bytes: frame, limit: transport::MAX_FRAME_BYTES });
-        }
-        let Message::ClipUpdate { content_hash, .. } = &msg else { unreachable!() };
-        let mut hash = [0u8; 32];
-        hash.copy_from_slice(&hex::decode(content_hash).expect("own hash is hex"));
-        {
-            let mut guard = self.loopback.lock().await;
-            if guard.was_recent(&hash) {
-                debug!("suppressing duplicate / loopback");
-                return Ok(());
-            }
-            guard.remember(hash);
-        }
-        self.send_to_all(&msg).await;
-        Ok(())
+        self.broadcast(ClipPayload::Text { text }, false, false).await.map(|_| ())
     }
 
     async fn broadcast_image(
@@ -746,27 +906,74 @@ impl Inner {
         height: u32,
         data: Vec<u8>,
     ) -> Result<(), BroadcastError> {
-        if data.len() > protocol::MAX_IMAGE_BYTES {
-            warn!(bytes = data.len(), "image exceeds size cap; not broadcasting");
-            return Err(BroadcastError::TooLarge { bytes: data.len(), limit: protocol::MAX_IMAGE_BYTES });
+        self.broadcast(ClipPayload::Image { format, width, height, data }, false, false).await.map(|_| ())
+    }
+
+    /// Send a local clip to every online peer. `wait`: collect a
+    /// [`SendReport`] (up to [`SEND_REPORT_WAIT`]); otherwise fire and forget
+    /// and return an empty report.
+    async fn broadcast(&self, payload: ClipPayload, sensitive: bool, wait: bool) -> Result<SendReport, BroadcastError> {
+        if let ClipPayload::Image { data, .. } = &payload {
+            if data.len() > protocol::MAX_IMAGE_BYTES {
+                warn!(bytes = data.len(), "image exceeds size cap; not broadcasting");
+                return Err(BroadcastError::TooLarge { bytes: data.len(), limit: protocol::MAX_IMAGE_BYTES });
+            }
         }
         if self.is_paused() {
-            debug!("paused; not broadcasting image");
-            return Ok(());
+            debug!("paused; not broadcasting");
+            return Ok(SendReport::default());
         }
-        let hash = crypto::content_hash(&data);
+        let hash = latest::payload_hash(&payload);
+        let hash_hex = hex::encode(hash);
+        // A sensitive send is not a copy anyone can fetch later: own seq.
+        let seq = if sensitive { self.seq.fetch_add(1, Ordering::Relaxed) } else { self.local_seq_for(&hash_hex) };
+        let is_text = matches!(payload, ClipPayload::Text { .. });
+        let msg = Message::ClipUpdate {
+            source: self.device_id.clone(),
+            seq,
+            timestamp_ms: protocol::unix_ms(),
+            content_hash: hash_hex.clone(),
+            payload,
+            sensitive,
+            source_instance: self.instance_id.clone(),
+        };
+        if is_text {
+            // Text has no size cap of its own; the frame cap applies. Refuse
+            // up front instead of failing (and dropping the session) in the writer.
+            let frame = json_len(&msg).saturating_add(transport::FRAME_OVERHEAD);
+            if frame > transport::MAX_FRAME_BYTES {
+                warn!(frame_bytes = frame, "text exceeds frame cap; not broadcasting");
+                return Err(BroadcastError::TooLarge { bytes: frame, limit: transport::MAX_FRAME_BYTES });
+            }
+        }
         {
             let mut guard = self.loopback.lock().await;
             if guard.was_recent(&hash) {
-                debug!("suppressing duplicate / loopback image");
-                return Ok(());
+                debug!("suppressing duplicate / loopback");
+                return Ok(SendReport::default());
             }
             guard.remember(hash);
         }
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        let msg = protocol::make_image_update(&self.device_id, seq, format, width, height, data);
-        self.send_to_all(&msg).await;
-        Ok(())
+        if !sensitive {
+            *self.last_local_sent.lock().unwrap() = Some((hash_hex, seq));
+        }
+        Ok(self.send_to_all(msg, sensitive, wait).await)
+    }
+
+    /// Seq for a local copy with this content hash: the one already used by
+    /// the current clip or the last broadcast of the same copy, else a new one.
+    fn local_seq_for(&self, hash: &str) -> u64 {
+        if let Some(e) = self.latest.lock().unwrap().as_ref() {
+            if e.source == self.device_id && e.source_instance == self.instance_id && e.hash == hash {
+                return e.source_seq;
+            }
+        }
+        if let Some((h, seq)) = self.last_local_sent.lock().unwrap().as_ref() {
+            if h == hash {
+                return *seq;
+            }
+        }
+        self.seq.fetch_add(1, Ordering::Relaxed)
     }
 
     async fn block_device(&self, device_id: &str) {
@@ -793,12 +1000,242 @@ impl Inner {
         info!(%device_id, "device blocked (kicked)");
     }
 
-    async fn send_to_all(&self, msg: &Message) {
-        let peers = self.peers.read().await;
-        for (_, slot) in peers.iter() {
-            if let Some(tx) = &slot.outbox {
-                let _ = tx.send(msg.clone());
+    async fn send_to_all(&self, msg: Message, sensitive_only: bool, wait: bool) -> SendReport {
+        let mut report = SendReport::default();
+        let mut acks = Vec::new();
+        {
+            let peers = self.peers.read().await;
+            for slot in peers.values() {
+                let Some(tx) = &slot.outbox else { continue };
+                if sensitive_only && !has_cap(&slot.capabilities, protocol::CAP_SENSITIVE) {
+                    report.skipped_no_cap += 1;
+                    continue;
+                }
+                let (ack, rx) = if wait {
+                    let (a, r) = oneshot::channel();
+                    (Some(a), Some(r))
+                } else {
+                    (None, None)
+                };
+                if tx.send(Outgoing { msg: msg.clone(), ack }).is_err() {
+                    report.failed += 1;
+                    continue;
+                }
+                acks.extend(rx);
             }
+        }
+        let deadline = tokio::time::Instant::now() + SEND_REPORT_WAIT;
+        for rx in acks {
+            match tokio::time::timeout_at(deadline, rx).await {
+                Ok(Ok(true)) => report.written += 1,
+                Ok(_) => report.failed += 1,
+                Err(_) => report.queued_only += 1,
+            }
+        }
+        report
+    }
+
+    /// Our current clip as a `LatestReply` item; `None` while paused.
+    fn current_summary(&self) -> Option<LatestSummary> {
+        if self.is_paused() {
+            return None;
+        }
+        self.latest.lock().unwrap().as_ref().map(|e| e.summary(Instant::now()))
+    }
+
+    /// Answer a peer's `LatestFetch` on `out` (plan §3.1 / §3.3).
+    fn answer_fetch(
+        self: &Arc<Self>,
+        req_id: u64,
+        source: DeviceId,
+        source_seq: u64,
+        out: mpsc::UnboundedSender<Outgoing>,
+    ) {
+        let reply = move |result: FetchStatus, payload: Option<ClipPayload>| {
+            let _ = out.send(Outgoing::plain(Message::LatestContent { req_id, result, payload }));
+        };
+        if self.is_paused() {
+            return reply(FetchStatus::Unavailable, None);
+        }
+        let entry = self.latest.lock().unwrap().clone();
+        let Some(entry) = entry.filter(|e| e.same_version(&source, source_seq)) else {
+            return reply(FetchStatus::Gone, None);
+        };
+        match entry.fetch {
+            FetchMode::Inline => {
+                let payload = entry.payload.as_deref().cloned();
+                reply(FetchStatus::Ok, payload)
+            }
+            FetchMode::None => reply(FetchStatus::Unavailable, None),
+            FetchMode::HostRead => {
+                let read_id = self.next_read_id.fetch_add(1, Ordering::Relaxed);
+                let (tx, rx) = oneshot::channel();
+                self.host_reads.lock().unwrap().insert(read_id, tx);
+                self.emit(NodeEvent::LatestReadRequested { req_id: read_id, hash: entry.hash.clone() });
+                let node = self.clone();
+                self.spawn(async move {
+                    let got = tokio::time::timeout(HOST_READ_TIMEOUT, rx).await;
+                    node.host_reads.lock().unwrap().remove(&read_id);
+                    match got {
+                        Ok(Ok(Some(payload))) => {
+                            let still = node
+                                .latest
+                                .lock()
+                                .unwrap()
+                                .as_ref()
+                                .is_some_and(|e| e.same_version(&source, source_seq));
+                            if !still {
+                                reply(FetchStatus::Gone, None)
+                            } else if payload.raw_len() > protocol::MAX_IMAGE_BYTES {
+                                reply(FetchStatus::TooLarge, None)
+                            } else {
+                                reply(FetchStatus::Ok, Some(payload))
+                            }
+                        }
+                        _ => reply(FetchStatus::Unavailable, None),
+                    }
+                });
+            }
+        }
+    }
+
+    /// Hand an answer to the request that is waiting for it. Answers with an
+    /// unknown `req_id`, from another peer or of the wrong kind are dropped.
+    fn resolve_pending(&self, from: &str, req_id: u64, answer: Result<Option<LatestSummary>, (FetchStatus, Option<ClipPayload>)>) {
+        let mut pending = self.pending.lock().unwrap();
+        let matches = match (pending.get(&req_id), &answer) {
+            (Some(p), Ok(_)) => p.peer == from && matches!(p.tx, PendingTx::Reply(_)),
+            (Some(p), Err(_)) => p.peer == from && matches!(p.tx, PendingTx::Content(_)),
+            (None, _) => false,
+        };
+        if !matches {
+            debug!(%from, req_id, "dropping unmatched latest answer");
+            return;
+        }
+        let p = pending.remove(&req_id).expect("checked above");
+        match (p.tx, answer) {
+            (PendingTx::Reply(tx), Ok(item)) => {
+                let _ = tx.send((from.to_string(), item, p.sent_at.elapsed()));
+            }
+            (PendingTx::Content(tx), Err(content)) => {
+                let _ = tx.send(content);
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    async fn foreground_pull(&self, known: &[DeviceId], deadline: Instant) -> PullResult {
+        let deadline = tokio::time::Instant::from_std(deadline);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let mut asked: HashSet<u64> = HashSet::new(); // session ids
+        let mut no_cap: HashSet<DeviceId> = HashSet::new();
+        let mut answered: HashSet<DeviceId> = HashSet::new();
+        let mut req_ids = Vec::new();
+        let mut candidates = Vec::new();
+        loop {
+            // Arm the wakeup before looking, so a session registering right
+            // after the snapshot is not missed.
+            let notified = self.peers_changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let peers = self.peers.read().await;
+                for (id, slot) in peers.iter() {
+                    let Some(out) = &slot.outbox else { continue };
+                    if !has_cap(&slot.capabilities, protocol::CAP_LATEST) {
+                        no_cap.insert(id.clone());
+                        continue;
+                    }
+                    if !asked.insert(slot.session_id) {
+                        continue;
+                    }
+                    let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+                    self.pending.lock().unwrap().insert(
+                        req_id,
+                        Pending { peer: id.clone(), sent_at: Instant::now(), tx: PendingTx::Reply(tx.clone()) },
+                    );
+                    req_ids.push(req_id);
+                    let _ = out.send(Outgoing::plain(Message::LatestRequest { req_id }));
+                }
+            }
+            let done = if known.is_empty() {
+                !answered.is_empty()
+            } else {
+                known.iter().all(|k| answered.contains(k) || no_cap.contains(k))
+            };
+            if done {
+                break;
+            }
+            tokio::select! {
+                _ = tokio::time::sleep_until(deadline) => break,
+                _ = &mut notified => {}
+                Some((from, item, rtt)) = rx.recv() => {
+                    answered.insert(from.clone());
+                    if let Some(summary) = item {
+                        let from_name = self
+                            .peers
+                            .read()
+                            .await
+                            .get(&from)
+                            .map(|p| p.info.device_name.clone())
+                            .unwrap_or_default();
+                        let rtt_ms = rtt.as_millis() as u64;
+                        let copied_at_ms = summary
+                            .age_ms
+                            .map(|age| protocol::unix_ms().saturating_sub(age).saturating_sub(rtt_ms / 2));
+                        candidates.push(LatestCandidate { from, from_name, summary, copied_at_ms, rtt_ms });
+                    }
+                }
+            }
+        }
+        {
+            let mut pending = self.pending.lock().unwrap();
+            for id in &req_ids {
+                pending.remove(id);
+            }
+        }
+        let peers = self.peers.read().await;
+        let online: Vec<PeerInfo> =
+            peers.values().filter(|p| p.outbox.is_some()).map(|p| p.info.clone()).collect();
+        let without_latest = peers
+            .values()
+            .filter(|p| p.outbox.is_some() && !has_cap(&p.capabilities, protocol::CAP_LATEST))
+            .count();
+        let missing_known =
+            known.iter().filter(|k| !answered.contains(*k) && !no_cap.contains(*k)).cloned().collect();
+        PullResult { online, candidates, without_latest, missing_known }
+    }
+
+    async fn fetch_latest(&self, from: &str, source: &str, source_seq: u64, timeout: Duration) -> FetchResult {
+        let out = {
+            let peers = self.peers.read().await;
+            match peers.get(from) {
+                Some(slot) if has_cap(&slot.capabilities, protocol::CAP_LATEST) => slot.outbox.clone(),
+                _ => None,
+            }
+        };
+        let Some(out) = out else { return FetchResult::NotConnected };
+        let req_id = self.next_req_id.fetch_add(1, Ordering::Relaxed);
+        let (tx, rx) = oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap()
+            .insert(req_id, Pending { peer: from.to_string(), sent_at: Instant::now(), tx: PendingTx::Content(tx) });
+        let msg = Message::LatestFetch { req_id, source: source.to_string(), source_seq };
+        if out.send(Outgoing::plain(msg)).is_err() {
+            self.pending.lock().unwrap().remove(&req_id);
+            return FetchResult::NotConnected;
+        }
+        let got = tokio::time::timeout(timeout, rx).await;
+        self.pending.lock().unwrap().remove(&req_id);
+        match got {
+            Ok(Ok((FetchStatus::Ok, Some(payload)))) => FetchResult::Ok { payload },
+            Ok(Ok((FetchStatus::Ok, None))) | Ok(Ok((FetchStatus::Unavailable, _))) => FetchResult::Unavailable,
+            Ok(Ok((FetchStatus::Gone, _))) => FetchResult::Gone,
+            Ok(Ok((FetchStatus::TooLarge, _))) => FetchResult::TooLarge,
+            // The session ended (its pending requests were dropped).
+            Ok(Err(_)) => FetchResult::NotConnected,
+            Err(_) => FetchResult::Timeout,
         }
     }
 
@@ -919,7 +1356,7 @@ impl Inner {
             platform: self.platform.clone(),
             app_version: self.app_version.clone(),
             channel: protocol::CHANNEL_CONTROL.to_string(),
-            capabilities: Vec::new(),
+            capabilities: protocol::OUR_CAPABILITIES.iter().map(|c| c.to_string()).collect(),
             instance_id: self.instance_id.clone(),
         };
         writer.send(&our_hello).await?;
@@ -928,7 +1365,7 @@ impl Inner {
         let their_hello = tokio::time::timeout(PEER_TIMEOUT, reader.recv())
             .await
             .map_err(|_| anyhow::anyhow!("timed out waiting for Hello"))??;
-        let (peer_id, peer_name, peer_platform, peer_version, peer_channel, peer_instance) = match their_hello {
+        let (peer_id, peer_name, peer_platform, peer_version, peer_channel, peer_instance, peer_caps) = match their_hello {
             Message::Hello {
                 protocol_version,
                 device_id,
@@ -937,13 +1374,14 @@ impl Inner {
                 platform,
                 channel,
                 instance_id,
+                capabilities,
                 ..
             } => {
                 let ours = crypto::fingerprint_hex(&self.group_fp);
                 if group_fingerprint != ours {
                     anyhow::bail!("peer group fingerprint mismatch");
                 }
-                (device_id, device_name, platform, protocol_version, channel, instance_id)
+                (device_id, device_name, platform, protocol_version, channel, instance_id, capabilities)
             }
             _ => anyhow::bail!("expected Hello, got something else"),
         };
@@ -966,7 +1404,9 @@ impl Inner {
         }
         self.clear_incompatible(&peer_id).await;
 
-        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Message>();
+        let (out_tx, mut out_rx) = mpsc::unbounded_channel::<Outgoing>();
+        // Answers to the peer's latest requests go out on this session.
+        let reply_tx = out_tx.clone();
         let (_done_tx, done_rx) = watch::channel(());
         let info = PeerInfo {
             device_id: peer_id.clone(),
@@ -1017,6 +1457,7 @@ impl Inner {
                 PeerSlot {
                     info: info.clone(),
                     outbox: Some(out_tx),
+                    capabilities: peer_caps,
                     session_id,
                     instance_id: peer_instance,
                     conn_id,
@@ -1030,6 +1471,7 @@ impl Inner {
         if !replaced || info_changed {
             self.emit(NodeEvent::PeerOnline(info));
         }
+        self.peers_changed.notify_waiters();
 
         // Writer: drains the outbox and emits periodic heartbeats so the peer
         // can detect a silently-dead link. Clips are re-checked against the
@@ -1043,14 +1485,14 @@ impl Inner {
             ping.tick().await; // consume the immediate first tick
             loop {
                 // `biased`: a pending kick/shutdown wins over queued messages.
-                let msg = tokio::select! {
+                let Outgoing { msg, ack } = tokio::select! {
                     biased;
                     _ = writer_cancel.cancelled() => break,
                     msg = out_rx.recv() => match msg {
                         Some(m) => m,
                         None => break,
                     },
-                    _ = ping.tick() => Message::Ping,
+                    _ = ping.tick() => Outgoing::plain(Message::Ping),
                 };
                 if matches!(msg, Message::ClipUpdate { .. }) && writer_node.is_paused() {
                     debug!("paused; dropping queued clip");
@@ -1063,6 +1505,9 @@ impl Inner {
                     r = writer.send(&msg) => r,
                 };
 
+                if let Some(ack) = ack {
+                    let _ = ack.send(sent.is_ok());
+                }
                 if let Err(e) = sent {
                     warn!(error = %e, "send failed; closing writer");
                     break;
@@ -1099,6 +1544,8 @@ impl Inner {
                         timestamp_ms,
                         content_hash,
                         payload,
+                        sensitive,
+                        source_instance,
                     }) => {
                         if self.is_paused() {
                             debug!(%peer_id, "paused; dropping received clip");
@@ -1135,7 +1582,22 @@ impl Inner {
                             seq,
                             content_hash,
                             payload,
+                            source_instance,
+                            sensitive,
                         });
+                    }
+                    Ok(Message::LatestRequest { req_id }) => {
+                        let item = self.current_summary();
+                        let _ = reply_tx.send(Outgoing::plain(Message::LatestReply { req_id, item }));
+                    }
+                    Ok(Message::LatestFetch { req_id, source, source_seq }) => {
+                        self.answer_fetch(req_id, source, source_seq, reply_tx.clone());
+                    }
+                    Ok(Message::LatestReply { req_id, item }) => {
+                        self.resolve_pending(&peer_id, req_id, Ok(item));
+                    }
+                    Ok(Message::LatestContent { req_id, result, payload }) => {
+                        self.resolve_pending(&peer_id, req_id, Err((result, payload)));
                     }
                     Ok(Message::Hello { .. }) => {
                         // Unexpected mid-session; ignore.
@@ -1171,6 +1633,8 @@ impl Inner {
             if slot.session_id != session_id {
                 return; // someone else owns the slot now
             }
+            // Requests waiting on this peer won't be answered.
+            self.pending.lock().unwrap().retain(|_, p| p.peer != device_id);
             if slot.info.online {
                 slot.info.online = false;
                 slot.outbox = None;
@@ -1243,6 +1707,7 @@ mod tests {
             platform: Some("cli".into()),
             app_version: "test".into(),
             paused: false,
+            dial_all: false,
             test_no_mdns: true,
         }
     }
@@ -1380,7 +1845,7 @@ mod tests {
             }
             other => panic!("expected PeerOnline, got {other:?}"),
         }
-        w.send_raw_json(br#"{"type":"LatestRequest","want":"text"}"#).await.unwrap();
+        w.send_raw_json(br#"{"type":"FileOffer","name":"a.pdf"}"#).await.unwrap();
         w.send_raw_json(
             br#"{"type":"ClipUpdate","source":"zzz-fake","seq":1,"timestamp_ms":1,"content_hash":"00","payload":{"kind":"file","name":"a.pdf"}}"#,
         )
@@ -1768,5 +2233,500 @@ mod tests {
             other => panic!("expected TooLarge for text, got {other:?}"),
         }
         node.shutdown().await.unwrap();
+    }
+
+
+    // ---- v0.5.0 T1: latest, foreground pull, fetch, SendReport, dial_all ----
+
+    fn hello_caps(code: &str, instance: &str, caps: &[&str]) -> Message {
+        let Message::Hello { protocol_version, device_id, device_name, group_fingerprint, platform, app_version, channel, .. } =
+            hello(code, 2, "control", instance)
+        else {
+            unreachable!()
+        };
+        Message::Hello {
+            protocol_version,
+            device_id,
+            device_name,
+            group_fingerprint,
+            platform,
+            app_version,
+            channel,
+            capabilities: caps.iter().map(|c| c.to_string()).collect(),
+            instance_id: instance.into(),
+        }
+    }
+
+    const BOTH_CAPS: &[&str] = &[protocol::CAP_LATEST, protocol::CAP_SENSITIVE];
+
+    async fn online_fake(node: &Node, rx: &mut mpsc::UnboundedReceiver<NodeEvent>, code: &str, caps: &[&str]) -> (EncryptedReader, EncryptedWriter) {
+        let (r, w) = fake_peer(node, code, hello_caps(code, "fake-inst", caps)).await;
+        assert!(matches!(next_event(rx, Duration::from_secs(10)).await, Some(NodeEvent::PeerOnline(_))));
+        (r, w)
+    }
+
+    async fn ask_latest(r: &mut EncryptedReader, w: &mut EncryptedWriter, req_id: u64) -> Option<LatestSummary> {
+        w.send(&Message::LatestRequest { req_id }).await.unwrap();
+        match recv_non_ping(r, Duration::from_secs(10)).await {
+            Ok(Message::LatestReply { req_id: got, item }) => {
+                assert_eq!(got, req_id);
+                item
+            }
+            other => panic!("expected LatestReply, got {other:?}"),
+        }
+    }
+
+    async fn fetch_from_node(
+        r: &mut EncryptedReader,
+        w: &mut EncryptedWriter,
+        req_id: u64,
+        source: &str,
+        source_seq: u64,
+        within: Duration,
+    ) -> (FetchStatus, Option<ClipPayload>) {
+        w.send(&Message::LatestFetch { req_id, source: source.into(), source_seq }).await.unwrap();
+        match recv_non_ping(r, within).await {
+            Ok(Message::LatestContent { req_id: got, result, payload }) => {
+                assert_eq!(got, req_id);
+                (result, payload)
+            }
+            other => panic!("expected LatestContent, got {other:?}"),
+        }
+    }
+
+    fn text(t: &str) -> ClipPayload {
+        ClipPayload::Text { text: t.into() }
+    }
+
+    #[tokio::test]
+    async fn hello_announces_latest_and_sensitive() {
+        let code = "630001";
+        let (node, _rx) = Node::start(test_cfg(code)).await.unwrap();
+        let stream = TcpStream::connect(("127.0.0.1", node.listen_port())).await.unwrap();
+        let psk = crypto::derive_psk(code).unwrap();
+        let (mut r, mut w) = transport::handshake(stream, &psk).await.unwrap().split();
+        w.send(&hello(code, 2, "control", "i")).await.unwrap();
+        match r.recv().await.unwrap() {
+            Message::Hello { capabilities, .. } => assert_eq!(capabilities, vec!["latest", "sensitive"]),
+            other => panic!("expected Hello, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn latest_reply_names_current_clip_null_when_none_paused_or_invalidated() {
+        let code = "630002";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+
+        assert_eq!(ask_latest(&mut r, &mut w, 1).await, None, "no copy observed yet");
+
+        node.set_latest_local(text("hello"));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let item = ask_latest(&mut r, &mut w, 2).await.expect("current clip");
+        assert_eq!(item.source, node.device_id);
+        assert_eq!(item.source_instance, node.inner.instance_id);
+        assert_eq!(item.content_hash, hex::encode(crypto::content_hash(b"hello")));
+        assert_eq!((item.kind.as_str(), item.bytes, item.fetchable), ("text", 5, true));
+        let age = item.age_ms.unwrap();
+        assert!((100..5000).contains(&age), "age_ms {age}");
+
+        node.set_paused(true);
+        assert_eq!(ask_latest(&mut r, &mut w, 3).await, None, "paused node answers null");
+        node.set_paused(false);
+        assert!(ask_latest(&mut r, &mut w, 4).await.is_some());
+        node.invalidate_latest();
+        assert_eq!(ask_latest(&mut r, &mut w, 5).await, None);
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn local_copy_and_its_broadcast_share_one_version() {
+        let code = "630003";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+
+        // Desktop order: record, then send.
+        node.set_latest_local(text("one"));
+        let report = node.broadcast_text_v2("one".into(), false).await.unwrap();
+        assert_eq!(report, SendReport { written: 1, ..Default::default() });
+        let (seq1, inst) = match recv_non_ping(&mut r, Duration::from_secs(10)).await {
+            Ok(Message::ClipUpdate { seq, source_instance, sensitive, .. }) => {
+                assert!(!sensitive);
+                (seq, source_instance)
+            }
+            other => panic!("expected ClipUpdate, got {other:?}"),
+        };
+        let item = ask_latest(&mut r, &mut w, 1).await.unwrap();
+        assert_eq!((item.source_seq, item.source_instance.as_str()), (seq1, inst.as_str()));
+
+        // Phone order: send, then record.
+        node.broadcast_text_v2("two".into(), false).await.unwrap();
+        let seq2 = match recv_non_ping(&mut r, Duration::from_secs(10)).await {
+            Ok(Message::ClipUpdate { seq, .. }) => seq,
+            other => panic!("expected ClipUpdate, got {other:?}"),
+        };
+        node.set_latest_local(text("two"));
+        let item = ask_latest(&mut r, &mut w, 2).await.unwrap();
+        assert_eq!(item.source_seq, seq2);
+        assert_ne!(seq1, seq2);
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_returns_only_the_named_version() {
+        let code = "630004";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        node.set_latest_local(text("first"));
+        let item = ask_latest(&mut r, &mut w, 1).await.unwrap();
+
+        let (status, payload) = fetch_from_node(&mut r, &mut w, 2, &item.source, item.source_seq, Duration::from_secs(5)).await;
+        assert_eq!(status, FetchStatus::Ok);
+        assert!(matches!(payload, Some(ClipPayload::Text { text }) if text == "first"));
+
+        node.set_latest_local(text("second"));
+        let (status, payload) = fetch_from_node(&mut r, &mut w, 3, &item.source, item.source_seq, Duration::from_secs(5)).await;
+        assert_eq!(status, FetchStatus::Gone, "a newer copy replaced it");
+        assert!(payload.is_none());
+
+        node.set_paused(true);
+        let now = ask_latest(&mut r, &mut w, 4).await;
+        assert!(now.is_none());
+        let (status, _) = fetch_from_node(&mut r, &mut w, 5, &item.source, item.source_seq + 1, Duration::from_secs(5)).await;
+        assert_ne!(status, FetchStatus::Ok);
+        node.shutdown().await.unwrap();
+    }
+
+    fn big_image() -> ClipPayload {
+        ClipPayload::Image { format: "png".into(), width: 1, height: 1, data: vec![5u8; latest::LATEST_INLINE_MAX + 1] }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn large_clip_is_read_by_the_host_on_fetch() {
+        let code = "630005";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap(); // platform "cli": desktop rules
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        node.set_latest_local(big_image());
+        assert!(node.inner.latest.lock().unwrap().as_ref().unwrap().payload.is_none(), "over 16 MiB: metadata only");
+        let item = ask_latest(&mut r, &mut w, 1).await.unwrap();
+        assert!(item.fetchable);
+        assert_eq!(item.bytes, (latest::LATEST_INLINE_MAX + 1) as u64);
+
+        // Host answers the read: content goes out.
+        w.send(&Message::LatestFetch { req_id: 2, source: item.source.clone(), source_seq: item.source_seq }).await.unwrap();
+        let read_id = match next_event(&mut rx, Duration::from_secs(5)).await {
+            Some(NodeEvent::LatestReadRequested { req_id, hash }) => {
+                assert_eq!(hash, item.content_hash);
+                req_id
+            }
+            other => panic!("expected LatestReadRequested, got {other:?}"),
+        };
+        node.answer_latest_read(read_id, Some(big_image()));
+        match recv_non_ping(&mut r, Duration::from_secs(20)).await {
+            Ok(Message::LatestContent { req_id: 2, result: FetchStatus::Ok, payload: Some(ClipPayload::Image { data, .. }) }) => {
+                assert_eq!(data.len(), latest::LATEST_INLINE_MAX + 1)
+            }
+            other => panic!("expected ok content, got {:?}", other.map(|m| format!("{m:?}").chars().take(120).collect::<String>())),
+        }
+
+        // Host never answers: unavailable after the 2 s limit.
+        let t = std::time::Instant::now();
+        let (status, _) = fetch_from_node(&mut r, &mut w, 3, &item.source, item.source_seq, Duration::from_secs(10)).await;
+        assert_eq!(status, FetchStatus::Unavailable);
+        assert!(t.elapsed() >= HOST_READ_TIMEOUT - Duration::from_millis(100), "answered after {:?}", t.elapsed());
+        assert!(matches!(next_event(&mut rx, Duration::from_secs(1)).await, Some(NodeEvent::LatestReadRequested { .. })));
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn phone_does_not_offer_large_clips() {
+        let code = "630006";
+        let mut cfg = test_cfg(code);
+        cfg.platform = Some("ios".into());
+        let (node, mut rx) = Node::start(cfg).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        node.set_latest_local(big_image());
+        let item = ask_latest(&mut r, &mut w, 1).await.unwrap();
+        assert!(!item.fetchable);
+        let (status, _) = fetch_from_node(&mut r, &mut w, 2, &item.source, item.source_seq, Duration::from_secs(5)).await;
+        assert_eq!(status, FetchStatus::Unavailable);
+        assert!(next_event(&mut rx, Duration::from_millis(300)).await.is_none(), "a phone never asks its host to read");
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn applied_clip_keeps_original_source_and_age() {
+        let code = "630007";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        node.set_latest_applied(
+            AppliedMeta { source: "far-away".into(), source_instance: "abcd".into(), source_seq: 77, age_ms: 9000 },
+            text("relayed"),
+        );
+        let item = ask_latest(&mut r, &mut w, 1).await.unwrap();
+        assert_eq!((item.source.as_str(), item.source_instance.as_str(), item.source_seq), ("far-away", "abcd", 77));
+        let age = item.age_ms.unwrap();
+        assert!((9000..14000).contains(&age), "age must count from the original copy, got {age}");
+        let (status, payload) = fetch_from_node(&mut r, &mut w, 2, "far-away", 77, Duration::from_secs(5)).await;
+        assert_eq!(status, FetchStatus::Ok);
+        assert!(matches!(payload, Some(ClipPayload::Text { text }) if text == "relayed"));
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn sensitive_send_goes_only_to_capable_peers_and_is_not_the_current_clip() {
+        let code = "630008";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, &[protocol::CAP_LATEST]).await;
+        node.set_latest_local(text("normal"));
+        let report = node.broadcast_text_v2("secret".into(), true).await.unwrap();
+        assert_eq!(report, SendReport { skipped_no_cap: 1, ..Default::default() });
+        expect_no_clip(&mut r, Duration::from_millis(500)).await;
+        let item = ask_latest(&mut r, &mut w, 1).await.unwrap();
+        assert_eq!(item.content_hash, hex::encode(crypto::content_hash(b"normal")));
+        node.shutdown().await.unwrap();
+
+        let code = "630009";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, _w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let report = node.broadcast_text_v2("secret".into(), true).await.unwrap();
+        assert_eq!(report, SendReport { written: 1, ..Default::default() });
+        match recv_non_ping(&mut r, Duration::from_secs(10)).await {
+            Ok(Message::ClipUpdate { sensitive, payload: ClipPayload::Text { text }, .. }) => {
+                assert!(sensitive);
+                assert_eq!(text, "secret");
+            }
+            other => panic!("expected the sensitive clip, got {other:?}"),
+        }
+        assert!(node.inner.latest.lock().unwrap().is_none());
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn send_report_is_empty_without_peers_or_when_paused() {
+        let (node, _rx) = Node::start(test_cfg("630010")).await.unwrap();
+        assert_eq!(node.broadcast_text_v2("nobody".into(), false).await.unwrap(), SendReport::default());
+        node.set_paused(true);
+        assert_eq!(node.broadcast_image_v2("png".into(), 1, 1, vec![1, 2], false).await.unwrap(), SendReport::default());
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn received_clip_carries_sensitive_and_source_instance() {
+        let code = "630011";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (_r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let mut m = clip_from_fake("pw", 3);
+        if let Message::ClipUpdate { sensitive, source_instance, .. } = &mut m {
+            *sensitive = true;
+            *source_instance = "fake-inst".into();
+        }
+        w.send(&m).await.unwrap();
+        match next_event(&mut rx, Duration::from_secs(5)).await {
+            Some(NodeEvent::ClipReceived { sensitive, source_instance, seq, .. }) => {
+                assert!(sensitive);
+                assert_eq!(source_instance, "fake-inst");
+                assert_eq!(seq, 3);
+            }
+            other => panic!("expected ClipReceived, got {other:?}"),
+        }
+        node.shutdown().await.unwrap();
+    }
+
+    /// Answers LatestRequest with `item` and LatestFetch with `content`,
+    /// after `delay`, until the connection closes.
+    fn spawn_responder(
+        mut r: EncryptedReader,
+        mut w: EncryptedWriter,
+        item: Option<LatestSummary>,
+        content: Option<ClipPayload>,
+        delay: Duration,
+    ) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(async move {
+            while let Ok(m) = r.recv().await {
+                let reply = match m {
+                    Message::LatestRequest { req_id } => Message::LatestReply { req_id, item: item.clone() },
+                    Message::LatestFetch { req_id, .. } => Message::LatestContent {
+                        req_id,
+                        result: if content.is_some() { FetchStatus::Ok } else { FetchStatus::Gone },
+                        payload: content.clone(),
+                    },
+                    _ => continue,
+                };
+                tokio::time::sleep(delay).await;
+                if w.send(&reply).await.is_err() {
+                    break;
+                }
+            }
+        })
+    }
+
+    fn summary(age_ms: Option<u64>) -> LatestSummary {
+        LatestSummary {
+            source: FAKE_ID.into(),
+            source_seq: 41,
+            source_instance: "fake-inst".into(),
+            content_hash: hex::encode(crypto::content_hash(b"from fake")),
+            kind: "text".into(),
+            bytes: 9,
+            age_ms,
+            fetchable: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn foreground_pull_ends_when_known_devices_answered() {
+        let code = "630012";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (r, w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let _resp = spawn_responder(r, w, Some(summary(Some(3000))), None, Duration::ZERO);
+        let t = std::time::Instant::now();
+        let before = protocol::unix_ms();
+        let res = node.foreground_pull(&[FAKE_ID.to_string()], Instant::now() + Duration::from_secs(2)).await;
+        assert!(t.elapsed() < Duration::from_secs(1), "should not wait for the deadline ({:?})", t.elapsed());
+        assert_eq!(res.online.len(), 1);
+        assert_eq!(res.without_latest, 0);
+        assert!(res.missing_known.is_empty());
+        assert_eq!(res.candidates.len(), 1);
+        let c = &res.candidates[0];
+        assert_eq!(c.from, FAKE_ID);
+        assert_eq!(c.from_name, "fake");
+        assert_eq!(c.summary, summary(Some(3000)));
+        let copied = c.copied_at_ms.unwrap();
+        assert!(copied <= before - 3000 + 1000 && copied + 5000 >= before - 3000, "copied_at_ms {copied} vs now {before}");
+        assert!(node.inner.pending.lock().unwrap().is_empty());
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn foreground_pull_waits_for_missing_known_until_deadline() {
+        let code = "630013";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (r, w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let _resp = spawn_responder(r, w, None, None, Duration::ZERO);
+        let t = std::time::Instant::now();
+        let res = node
+            .foreground_pull(&[FAKE_ID.to_string(), "offline-dev".to_string()], Instant::now() + Duration::from_millis(700))
+            .await;
+        let el = t.elapsed();
+        assert!(el >= Duration::from_millis(650) && el < Duration::from_millis(1500), "took {el:?}");
+        assert_eq!(res.missing_known, vec!["offline-dev".to_string()]);
+        assert!(res.candidates.is_empty(), "a null answer is no candidate");
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn foreground_pull_counts_v040_peers_and_does_not_wait_for_them() {
+        let code = "630014";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (_r, _w) = online_fake(&node, &mut rx, code, &[]).await;
+        let t = std::time::Instant::now();
+        let res = node.foreground_pull(&[FAKE_ID.to_string()], Instant::now() + Duration::from_secs(2)).await;
+        assert!(t.elapsed() < Duration::from_millis(500));
+        assert_eq!((res.without_latest, res.online.len(), res.candidates.len()), (1, 1, 0));
+        assert!(res.missing_known.is_empty());
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn foreground_pull_with_no_known_devices_and_no_peers_ends_at_deadline() {
+        let (node, _rx) = Node::start(test_cfg("630015")).await.unwrap();
+        let t = std::time::Instant::now();
+        let res = node.foreground_pull(&[], Instant::now() + Duration::from_millis(400)).await;
+        assert!(t.elapsed() >= Duration::from_millis(350));
+        assert!(res.online.is_empty() && res.candidates.is_empty() && res.missing_known.is_empty());
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn foreground_pull_asks_peers_that_come_online_during_the_pull() {
+        let code = "630016";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let node2 = node.clone();
+        let pull = tokio::spawn(async move {
+            let t = std::time::Instant::now();
+            let res = node2.foreground_pull(&[], Instant::now() + Duration::from_secs(3)).await;
+            (res, t.elapsed())
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let (r, w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let _resp = spawn_responder(r, w, Some(summary(None)), None, Duration::from_millis(50));
+        let (res, el) = pull.await.unwrap();
+        assert!(el < Duration::from_secs(2), "the first answer should end the pull ({el:?})");
+        assert_eq!(res.candidates.len(), 1);
+        assert_eq!(res.candidates[0].copied_at_ms, None, "no age, no time");
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_latest_gets_content_and_reports_failures() {
+        let code = "630017";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        assert!(matches!(
+            node.fetch_latest(FAKE_ID, FAKE_ID, 41, Duration::from_secs(1)).await,
+            FetchResult::NotConnected
+        ));
+        let (r, w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let resp = spawn_responder(r, w, Some(summary(Some(1))), Some(text("from fake")), Duration::ZERO);
+        match node.fetch_latest(FAKE_ID, FAKE_ID, 41, Duration::from_secs(5)).await {
+            FetchResult::Ok { payload: ClipPayload::Text { text } } => assert_eq!(text, "from fake"),
+            other => panic!("expected content, got {other:?}"),
+        }
+        resp.abort();
+        node.shutdown().await.unwrap();
+
+        // A peer that never answers: timeout; answers with a stale req_id are dropped.
+        let code = "630018";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, mut w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let fetch = {
+            let node = node.clone();
+            tokio::spawn(async move { node.fetch_latest(FAKE_ID, FAKE_ID, 41, Duration::from_millis(800)).await })
+        };
+        match recv_non_ping(&mut r, Duration::from_secs(5)).await {
+            Ok(Message::LatestFetch { req_id, source, source_seq }) => {
+                assert_eq!((source.as_str(), source_seq), (FAKE_ID, 41));
+                let wrong = Message::LatestContent { req_id: req_id + 1000, result: FetchStatus::Ok, payload: Some(text("x")) };
+                w.send(&wrong).await.unwrap();
+            }
+            other => panic!("expected LatestFetch, got {other:?}"),
+        }
+        assert!(matches!(fetch.await.unwrap(), FetchResult::Timeout));
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fetch_latest_ends_when_the_session_drops() {
+        let code = "630019";
+        let (node, mut rx) = Node::start(test_cfg(code)).await.unwrap();
+        let (mut r, w) = online_fake(&node, &mut rx, code, BOTH_CAPS).await;
+        let fetch = {
+            let node = node.clone();
+            tokio::spawn(async move { node.fetch_latest(FAKE_ID, FAKE_ID, 41, Duration::from_secs(10)).await })
+        };
+        assert!(matches!(recv_non_ping(&mut r, Duration::from_secs(5)).await, Ok(Message::LatestFetch { .. })));
+        let t = std::time::Instant::now();
+        drop((r, w));
+        assert!(matches!(fetch.await.unwrap(), FetchResult::NotConnected));
+        assert!(t.elapsed() < Duration::from_secs(5));
+        node.shutdown().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn dial_all_dials_peers_whatever_the_id_order() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let addr = PeerAddr { addrs: vec!["127.0.0.1".parse().unwrap()], port };
+        for dial_all in [false, true] {
+            let mut cfg = test_cfg(if dial_all { "630021" } else { "630020" });
+            cfg.device_id = "zzzz-phone".into(); // sorts after FAKE_ID
+            cfg.dial_all = dial_all;
+            assert!(cfg.device_id.as_str() > FAKE_ID);
+            let (node, _rx) = Node::start(cfg).await.unwrap();
+            node.inner.clone().maybe_dial(FAKE_ID.into(), addr.clone()).await;
+            let accepted = tokio::time::timeout(Duration::from_millis(800), listener.accept()).await.is_ok();
+            assert_eq!(accepted, dial_all, "dial_all={dial_all}");
+            node.shutdown().await.unwrap();
+        }
     }
 }

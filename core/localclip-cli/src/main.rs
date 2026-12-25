@@ -12,11 +12,13 @@
 //! localclip serve --name desktop --code 427315
 //! ```
 //!
-//! Each stdin line becomes a simulated clipboard update broadcast to peers.
-//! Received clips are printed.
+//! Each stdin line becomes a simulated local copy: it is the node's current
+//! clip (answers `LatestRequest`) and is broadcast to peers. Received clips
+//! are printed. `@latest` runs a foreground pull and fetches the newest clip
+//! (v0.5.0 plan §4.8).
 
 use clap::{Parser, Subcommand};
-use localclip_core::{crypto, ClipPayload, Node, NodeConfig, NodeEvent};
+use localclip_core::{crypto, ClipPayload, FetchResult, Node, NodeConfig, NodeEvent};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tracing::info;
 
@@ -117,6 +119,7 @@ async fn serve(
         platform: Some("cli".to_string()),
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         paused,
+        dial_all: false,
     };
     #[cfg(feature = "test-support")]
     if !peers.is_empty() {
@@ -156,7 +159,11 @@ async fn serve(
                 NodeEvent::PeerIncompatibleGone { device_id } => {
                     println!("[peer incompatible gone] {}", device_id);
                 }
-                NodeEvent::ClipReceived { from_name, payload, .. } => match payload {
+                NodeEvent::LatestReadRequested { .. } => {}
+                NodeEvent::ClipReceived { from_name, payload, sensitive, .. } => match payload {
+                    ClipPayload::Text { text } if sensitive => {
+                        println!("[sensitive clip from {}] {}", from_name, text);
+                    }
                     ClipPayload::Text { text } => {
                         println!("[clip from {}] {}", from_name, text);
                     }
@@ -179,7 +186,7 @@ async fn serve(
     // Read stdin lines and broadcast them.
     let stdin = tokio::io::stdin();
     let mut reader = BufReader::new(stdin).lines();
-    println!(">> text to broadcast; '@img <path>' image; '@kick <id>' / '@unkick <id>' block control");
+    println!(">> text to broadcast; '@img <path>' image; '@latest' pull; '@sensitive <text>'; '@kick <id>' / '@unkick <id>' block control");
     while let Some(line) = reader.next_line().await? {
         if line.is_empty() {
             continue;
@@ -194,6 +201,17 @@ async fn serve(
             println!(">> unkicked {}", id.trim());
             continue;
         }
+        if line.trim() == "@latest" {
+            latest(&node).await;
+            continue;
+        }
+        if let Some(text) = line.strip_prefix("@sensitive ") {
+            match node.broadcast_text_v2(text.to_string(), true).await {
+                Ok(r) => println!(">> sensitive sent: written={} skipped_no_cap={}", r.written, r.skipped_no_cap),
+                Err(e) => println!(">> not sent: {e}"),
+            }
+            continue;
+        }
         if let Some(path) = line.strip_prefix("@img ") {
             match std::fs::read(path.trim()) {
                 Ok(bytes) => {
@@ -206,6 +224,12 @@ async fn serve(
                         .and_then(|e| e.to_str())
                         .unwrap_or("png")
                         .to_lowercase();
+                    node.set_latest_local(ClipPayload::Image {
+                        format: format.clone(),
+                        width: 0,
+                        height: 0,
+                        data: bytes.clone(),
+                    });
                     match node.broadcast_image(format, 0, 0, bytes).await {
                         Ok(()) => println!(">> broadcast image {} ({} bytes)", path.trim(), len),
                         Err(e) => println!(">> not sent: {e}"),
@@ -215,6 +239,7 @@ async fn serve(
             }
             continue;
         }
+        node.set_latest_local(ClipPayload::Text { text: line.clone() });
         if let Err(e) = node.broadcast_text(line).await {
             println!(">> not sent: {e}");
         }
@@ -222,6 +247,52 @@ async fn serve(
     // stdin closed: leave the group cleanly (unregister mDNS, close sessions).
     node.shutdown().await?;
     Ok(())
+}
+
+/// `@latest`: foreground pull (2.5 s), pick the newest answer by copy time,
+/// fetch its content and print both.
+async fn latest(node: &Node) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(2500);
+    let res = node.foreground_pull(&[], deadline).await;
+    println!(
+        "[latest] online={} answers_with_clip={} without_latest={}",
+        res.online.len(),
+        res.candidates.len(),
+        res.without_latest
+    );
+    let Some(c) = res.candidates.iter().max_by_key(|c| c.copied_at_ms.map(|t| (1, t)).unwrap_or((0, 0))) else {
+        println!("[latest] none");
+        return;
+    };
+    let s = &c.summary;
+    println!(
+        "[latest] from {}: source={} seq={} kind={} bytes={} age_ms={} fetchable={}",
+        c.from_name,
+        s.source,
+        s.source_seq,
+        s.kind,
+        s.bytes,
+        s.age_ms.map(|a| a.to_string()).unwrap_or_else(|| "-".into()),
+        s.fetchable
+    );
+    match node.fetch_latest(&c.from, &s.source, s.source_seq, std::time::Duration::from_secs(5)).await {
+        FetchResult::Ok { payload: ClipPayload::Text { text } } => println!("[latest content] {text}"),
+        FetchResult::Ok { payload: ClipPayload::Image { format, data, .. } } => {
+            println!("[latest content] image {format} ({} bytes)", data.len())
+        }
+        other => println!("[latest content] {}", fetch_result_name(&other)),
+    }
+}
+
+fn fetch_result_name(r: &FetchResult) -> &'static str {
+    match r {
+        FetchResult::Ok { .. } => "ok",
+        FetchResult::Gone => "gone",
+        FetchResult::TooLarge => "too_large",
+        FetchResult::Unavailable => "unavailable",
+        FetchResult::Timeout => "timeout",
+        FetchResult::NotConnected => "not_connected",
+    }
 }
 
 fn uuid_short() -> String {

@@ -86,6 +86,7 @@ pub extern "C" fn lc_node_start(
             platform: None,
             app_version: String::new(),
             paused: false,
+            dial_all: false,
         };
 
         let (node, events) = runtime().block_on(Node::start(cfg))?;
