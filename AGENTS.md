@@ -100,7 +100,7 @@ scripts\build_windows_app.bat         # Windows 包（在 Windows 上）
 cd desktop-macos && xcodegen generate  # 改了 project.yml 后
 ./scripts/build_rust_apple.sh          # 重新生成核心 xcframework
 xcodebuild -project desktop-macos/LocalClip.xcodeproj -scheme LocalClipiOS \
-  -destination 'platform=iOS Simulator,name=<模拟器名>' test
+  -destination 'platform=iOS Simulator,name=<模拟器名>' build   # 有测试 target 后用 test
 
 # Android
 ./scripts/build_android_libs.sh        # 重新生成核心 .so
@@ -122,7 +122,7 @@ cd mobile-android && gradle :app:assembleDebug
 - 跨平台一致的逻辑（协议、同步规则、去重、状态机）放 Rust 核心，宿主不重复实现。宿主只做核心做不了的事：界面、系统剪贴板、系统权限、系统安全存储。
 - 改核心对外接口时，C 头文件、JNI 和各宿主的调用一起改，同一个提交里保持能编译。
 - Apple 工程用 XcodeGen 生成：改 `desktop-macos/project.yml`，再 `xcodegen generate`，不手改 `.xcodeproj`。
-- **预编译产物要和源码同步**：`desktop-macos/vendor/` 下的 xcframework、`mobile-android/.../jniLibs/` 下的 `.so` 和生成的 `LocalClip.xcodeproj` 都提交到 git，方便 clone 后直接编译。改了 `core/` 后重跑 `build_rust_apple.sh` / `build_android_libs.sh`，产物和源码一起提交。
+- **预编译产物要和源码同步**：`desktop-macos/vendor/` 下的 xcframework、`mobile-android/.../jniLibs/` 下的 `.so` 和生成的 `LocalClip.xcodeproj` 都提交到 git，方便 clone 后直接编译。改了 `core/` 后重跑 `build_rust_apple.sh` / `build_android_libs.sh`，产物和源码一起提交。版本方案另有安排时以版本方案为准。
 - 只忽略纯构建缓存（`target/`、`node_modules/`、`.build/`、`DerivedData/`、`.gradle/` 等）和机器特定文件（`local.properties`、`.DS_Store`），规则见 `.gitignore`。
 - 测试数据和文档示例里的 IP 地址用文档专用网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）。
 
@@ -142,7 +142,7 @@ cd mobile-android && gradle :app:assembleDebug
 - 能自动验证的先在本机或 CI 上自动验证；只有真机才能验证的，写进该版本的手动测试清单，最后统一做。
 - **读写真实剪贴板的长时间测试一律用假剪贴板**（注入的替身实现），不占用开发机的真实剪贴板。确实要测真实剪贴板的，只做短时间的往返检查。
 - **不占用前台**：测试不抢开发机的焦点、鼠标和键盘；iOS 模拟器测试不打开 Simulator.app，跑完执行 `xcrun simctl shutdown`。
-- Windows 和 Android 的自动化测试在 GitHub Actions 上跑；iOS 在本机用 `xcodebuild` 加模拟器跑。
+- Windows、Android 的自动化测试放进 GitHub Actions；iOS 在本机用 `xcodebuild` 加模拟器跑。
 
 ---
 
@@ -152,7 +152,7 @@ cd mobile-android && gradle :app:assembleDebug
 - 提交作者使用 GitHub 提供的 noreply 邮箱（`<id>+<用户名>@users.noreply.github.com`），不用个人或公司邮箱。
 - 提交信息用英文，带类型前缀（如 `feat:`、`fix:`、`docs:`、`ci:`、`chore:`、`release:`）。
 - 提交信息和 PR 描述同样遵守第 7 节的隐私要求。
-- AI agent 生成的提交，信息末尾带 Co-Authored-By 行，例如：
+- AI agent 生成的提交，信息末尾带 Co-Authored-By 行，写明生成它的模型和 noreply 邮箱，格式：
   ```
-  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  Co-Authored-By: <模型名> <noreply 邮箱>
   ```
