@@ -23,6 +23,12 @@ PROFILE="release"
 
 source "$HOME/.cargo/env"
 
+# The repository is public: keep build-machine paths (home directory, cargo
+# registry, checkout location) out of the committed binaries. Panic
+# locations then read /cargo/... and /localclip/... instead.
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME_DIR}=/cargo"$'\x1f'"--remap-path-prefix=${ROOT}=/localclip"
+
 echo "[apple] cleaning previous artifacts"
 rm -rf "$XCF" "$WORK"
 mkdir -p "$WORK" "$OUT"

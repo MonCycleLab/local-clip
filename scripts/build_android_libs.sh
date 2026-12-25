@@ -12,6 +12,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 JNILIBS="$ROOT/mobile-android/app/src/main/jniLibs"
 
+# The repository is public: keep build-machine paths (home directory, cargo
+# registry, checkout location) out of the committed binaries. Panic
+# locations then read /cargo/... and /localclip/... instead.
+CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=${CARGO_HOME_DIR}=/cargo"$'\x1f'"--remap-path-prefix=${ROOT}=/localclip"
+
 # Rust target triple -> Android ABI dir name.
 declare -a TRIPLES=( "aarch64-linux-android" "armv7-linux-androideabi" "x86_64-linux-android" )
 declare -a ABIS=(    "arm64-v8a"            "armeabi-v7a"             "x86_64" )
