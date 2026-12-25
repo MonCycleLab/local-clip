@@ -273,3 +273,35 @@ PROBE reader_decoded ok 64x48
 ## T5 补充：Windows 上的端到端测试
 
 - CI 的 desktop (windows-latest) 上 `phone_pulls_and_fetches_the_desktop_clip` 失败：桌面 0.84 秒就答了读取，但手机端 10 秒内没取到 17 MiB 的帧（debug 构建里帧加解密和 JSON 太慢）。dev / test 构建对 `chacha20poly1305`、`chacha20`、`poly1305`、`base64`、`serde_json` 也开最高优化，测试的取回时限放到 30 秒（只是测试；核心的 2 秒读取上限不变）。本机 `cargo test --lib`：64 passed, 7 ignored。
+
+## T7 Android 界面
+
+- 实现见 plan §9.3。本机没有 Android 工具链，编译和测试在 CI 的 `android` job 上跑。
+- 模拟器界面测试 `AppScreenTest`（13 个）：页面用固定的 `AppUi` / `SyncUi` 和记录操作的假 `AppActions` 驱动，不起节点、不碰剪贴板。覆盖：首次启动输完第 6 位就加入、新建组、组码读不出的提示；主界面的连接状态、最近卡片（来源、On clipboard、发出台数、相对时间）、点胶囊再同步、复制按钮；已收到 3 秒后变已同步；胶囊各状态的文案（含设计稿没有的几条）；不在 Wi‑Fi 时换掉连接状态；二选一卡片两种选法和「手机上的新内容」；已跳过敏感内容不显示内容、点发送；组页显示组码、复制组码、停止与某设备同步的确认面板、新建组的确认面板、加入另一个组；设置页的设备名、版本和改名。
+- JVM 单测新增：相对时间、组码分组、预览文字的格式；复制按钮记作本 App 自己写入（组码带敏感标记写入，下次同步本机状态为「没变」，不发出）。
+- 第一次 CI：主代码和单测通过，测试包编译失败（`ui-test` 没有 `hasClickLabel`），改成直接匹配点击动作的标签。
+- 截图对比不在自动化里做，进手动清单（plan §10.3）。
+
+| CI（`android` job） | 结果 |
+|---|---|
+| `testDebugUnitTest` | 通过 |
+| 发布和 debug APK（提交的 JNI 库，无测试入口） | 通过 |
+| 模拟器测试（x86_64 API 34，含 CLI 对端） | `OK (22 tests)`，`CHECK cli_received_phone_clip ok` |
+
+## T8 iOS：存储、生命周期、剪贴板、只收不发、前台同步
+
+- 实现见 plan §6.6。测试都在 `LocalClipKit` 包内（`Tests/LocalClipKitTests`），核心、剪贴板和宿主用替身（`Fakes.swift`），不碰模拟器的真实剪贴板。
+- `SyncEngineTests`（21 个）：收、发、发出 0 台不推进、敏感类型跳过和点发送（发送前复核标记）、读被拒 → 只收不发、空剪贴板算不支持而不是被拒、系统粘贴控件拿到的内容发一次、没有设备不推进、不在 Wi‑Fi 和本地网络关闭时不拉取、本机来源候选去掉、标记没变不读、拉取中的实时消息作候选和未选中只记录、空闲时的实时消息写入、敏感的实时消息带标记写入且不保留、执行前标记变了重来、`gone` 重来和失败显示原因、二选一两种选法、退后台丢掉待发的敏感内容。另有状态文件往返和字段、`GroupSecret` 的描述不含组码、桥接 JSON 解析、钥匙串往返和删除。
+- `CoreIntegrationTests`（7 个）：同进程两个真实节点（`desk-a`、`zz-phone`，手机 id 排在后面），`discovery: "external"` 互相告知 `127.0.0.1` 和端口。覆盖：收到桌面的内容且不回发、手机复制发出后桌面能当最新拉到、敏感内容点发送前不发、入组前的内容不发、两边都变（手机不带复制时间）让用户选、只收不发时照样能收、空闲时的实时消息写入。没有经 `dns_sd` 找 CLI（plan §6.6）。
+- 释放节点前等引擎空闲：审查时发现退后台时如果拉取或发送还在进行，释放节点后核心调用会用到已释放的句柄。iOS 和 Android 的 `stopNode` 都改成先等 `isBusy` 变假。
+- 构建中的问题：`Capsule` 和 SwiftUI 的 `Capsule` 重名，改名 `SyncCapsule`；钥匙串测试在模拟器上的无宿主测试包里读出「读不出」（没有钥匙串权限），改成这种情况下跳过。
+- GitHub 的 macOS runner（macos-15 / macos-26）只有 iOS 18.x、26.x 模拟器运行时，没有 iOS 17，所以 CI 不加 iOS 17 冒烟，进手动清单；本机也不装 iOS 17 运行时。
+
+| 命令 | 结果 |
+|---|---|
+| `swift build`（`desktop-macos/LocalClipKit`，macOS） | 成功 |
+| `swift test`（macOS） | 32 个测试，0 失败（钥匙串测试在 macOS 上实际运行） |
+| `scripts/run_ios_tests.sh`（iOS 模拟器，脚本自己启动并关闭） | 32 个测试，1 跳过（钥匙串），0 失败 |
+| `xcodebuild -scheme LocalClipiOS -destination 'generic/platform=iOS Simulator' build` | 成功 |
+| `xcodebuild -scheme LocalClipMac build` | 成功（包的 iOS 最低版本改动不影响 Mac） |
+| `scripts/check_no_secret_logs.sh` | PASS |

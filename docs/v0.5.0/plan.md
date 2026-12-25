@@ -409,6 +409,14 @@ char *lc_node_advertisement(LcNode*);
 - 配置（Application Support 下的 JSON，原子写入）：`device_id`（随机）、`device_name`、`group_id`、`known_devices`、`sync_state`（`joined_marker`、`local_marker_handled`、`remote_applied`，§4.5）、`onboarding_done`、`blocked`。没有组码，没有组指纹，没有剪贴板内容或敏感内容的哈希。
 - 读不出组码时回到加入组界面并提示，绝不自动生成新码（同 v0.4.0 §5.4）。
 
+### 6.6 实现（T8）
+- 代码在 `LocalClipKit/Sources/LocalClipKit/Mobile/`：`CoreAPI`（核心调用的协议和 C ABI 实现 `NodeCore`）、`Wire`（桥接 JSON 的编解码）、`PasteboardPort`（剪贴板协议和读取规则）、`Stores`（`KeychainSecretStore`、`StateFile`）、`SyncEngine`（前台同步编排和胶囊状态 `SyncCapsule`，避开和 SwiftUI 的 `Capsule` 重名）、`PhoneController`（生命周期、节点、事件、`NWPathMonitor`）；`SystemPasteboard`（`UIPasteboard`）只在 iOS 编译。测试替换核心、剪贴板和宿主协议。和 Android 同一套编排（§7.5）：本机来源的候选在 `decide` 之前去掉、发出后只推进本机标记、同一轮最多重来 3 轮。
+- 只收不发：`hasStrings` / `hasImages` 为真但读出空 → `Unreadable`，本次会话保持只收不发（`receiveOnly`），下次进前台重新判断。
+- 生命周期：进前台起节点（`dial_all`、平台 `ios`），截止时间从进前台算起 2.5 秒；退后台在 `beginBackgroundTask` 里释放节点，Bonjour 服务随之注销。释放前等正在进行的拉取、取内容或发送结束（Android 同样处理），避免释放后还在用节点。
+- 敏感内容写入时加 `org.nspasteboard.ConcealedType`，并用 `.localOnly` 不进通用剪贴板。
+- 工程：`LocalClipKit` 的 iOS 最低版本和 `LocalClipiOS`、`LocalClipShare` 的 `deploymentTarget` 都是 17.0；两个 iOS target 版本号 0.5.0（Mac target 不动）。旧的 `iOSClipboardProvider.swift` 删除，界面在 T9 之前是占位页。
+- 测试：`LocalClipKit` 包内的单元测试（`scripts/run_ios_tests.sh`，`xcodebuild test -scheme LocalClipKit`，跑完关掉自己启动的模拟器）。和对端互通用同进程两个真实节点，`discovery: "external"` 互相告知地址（T3 的外部发现入口），不经 `dns_sd` 找 CLI：`dns_sd` 发现 CLI 已在 T0 / T3 验证过，单元测试里再走组播会受本机网络影响。没有宿主 App 的测试包在模拟器上拿不到钥匙串，钥匙串测试在模拟器上跳过，在 macOS 上跑；真机钥匙串进手动清单。GitHub 的 macOS runner 没有 iOS 17 模拟器运行时，iOS 17 上的验证进手动清单。
+
 ---
 
 ## 7. Android
@@ -482,6 +490,14 @@ char *lc_node_advertisement(LcNode*);
 - 加入组 / 新建组、组与设备（组码、复制、设备列表、新建组、加入另一个组）、设置（设备名、关于和版本、源码链接）：按设计稿手机部分对应画面。设计稿里文件相关的卡片和状态（收到文件、大文件）不在本版本实现。
 - 文案用英文，与设计稿一致；跟随系统深浅色。
 - 设计稿旧版本里「手动同步按钮」方案和「替换确认」弹框已作废，不实现。
+
+### 9.3 Android 实现（T7）
+- `ui/theme`（设计系统的浅色和深色两套颜色、文字样式）、`ui/Components.kt`（Logo、平台头像、最近卡片、同步胶囊、二选一卡片、权限提示条、二级页顶栏、设置行、按钮、添加码输入）、`ui/AppScreen.kt`（页面和页面之间的切换）。页面：首次启动（加入或新建）、主界面、组与设备（含「停止与某设备同步」和「新建组」两个确认面板、加入另一个组）、设置（设备名、版本、源码链接）。系统返回手势回上一级。图标是设计稿导出的矢量图；字体用系统字体（Android 的字体资源不支持桌面打包的 woff2），添加码用系统等宽字体。
+- 页面只依赖状态（`AppUi`、`SyncUi`）和一组操作接口（`AppActions`），界面测试用固定状态和记录操作的假实现。
+- 胶囊：已发出 / 已收到 3 秒后显示已同步；进前台第一次同步之前（空闲）显示「Tap to sync」。同步中不显示「几台中的第几台」：前台拉取是一次调用，拿不到中途进度。
+- 主界面：不在 Wi‑Fi 时（网络回调实时更新）连接状态换成提示和「Wi‑Fi settings」按钮；没有在线设备时不显示连接状态。Android 没有本地网络权限，不显示权限提示条；「剪贴板访问被拒」和 iPhone 的「允许粘贴」引导也只属于 iPhone。最近收到的一条比最近发出的新时显示「On clipboard」。
+- 复制按钮（最近卡片、组码）经同步引擎写入，记作本 App 自己写入：下次同步不当作本机新复制发出去。组码写入时带敏感标记，不会被发出（同 D27）。
+- 设置页只做本版本的项：设计稿里的同步开关、自动接收文件大小、快捷入口不在本版本。
 
 ---
 
