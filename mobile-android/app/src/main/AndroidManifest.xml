@@ -1,22 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- LAN networking + mDNS multicast. CHANGE_WIFI_MULTICAST_STATE is required
-         so we can hold a MulticastLock; without it Wi-Fi drops mDNS packets. -->
+    <!-- LAN networking + mDNS multicast. CHANGE_WIFI_MULTICAST_STATE is needed
+         for the MulticastLock, held only while the app is in the foreground
+         (v0.5.0 plan §7.4). No background service, no accessibility service,
+         no notification (M8). -->
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
 
-    <!-- The foreground service is what actually grants us background clipboard
-         read access on Android 10+; the AccessibilityService binding alone
-         is not sufficient on stock AOSP/MIUI. -->
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
-    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
-    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-
     <application
-        android:allowBackup="true"
+        android:name=".LocalClipApp"
+        android:allowBackup="false"
         android:label="@string/app_name"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.DeviceDefault.DayNight">
@@ -31,32 +27,10 @@
             </intent-filter>
         </activity>
 
-        <!-- Foreground service: actually grants background clipboard read by
-             putting the process in the elevated fgs state. The minimal MIN
-             notification it requires lives at the bottom of the notif shade. -->
-        <service
-            android:name=".SyncForegroundService"
-            android:exported="false"
-            android:foregroundServiceType="dataSync" />
-
-        <!-- Accessibility binding: secondary aid that helps a few MIUI/OEM
-             builds keep the process alive even harder than fgs alone. -->
-        <service
-            android:name=".ClipboardAccessibilityService"
-            android:exported="false"
-            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
-            <intent-filter>
-                <action android:name="android.accessibilityservice.AccessibilityService" />
-            </intent-filter>
-            <meta-data
-                android:name="android.accessibilityservice"
-                android:resource="@xml/accessibility_service_config" />
-        </service>
-
-        <!-- For sharing received images onto the clipboard as content URIs. -->
+        <!-- Received images go onto the clipboard as content URIs (plan §7.3). -->
         <provider
             android:name="androidx.core.content.FileProvider"
-            android:authorities="com.localclip.android.fileprovider"
+            android:authorities="${applicationId}.fileprovider"
             android:exported="false"
             android:grantUriPermissions="true">
             <meta-data

@@ -35,4 +35,9 @@ object NativeBridge {
     external fun nativeSyncDecide(inputJson: String): String
     external fun nativeBroadcastTextV2(handle: Long, text: String, sensitive: Boolean): String
     external fun nativeBroadcastImageV2(handle: Long, format: String, width: Int, height: Int, data: ByteArray, sensitive: Boolean): String
+
+    /** Test builds only: exported by the test-support library that CI's
+     *  emulator tests package; the committed release library lacks it, so
+     *  calling it there throws UnsatisfiedLinkError. */
+    external fun nativeAddTestPeer(handle: Long, addr: String): Boolean
 }
