@@ -80,6 +80,8 @@ localclip-core = { path = "../../core/localclip-core", features = ["test-support
 # Image hashing and encoding at full speed in dev and test builds too:
 # answering a large clip fetch must finish within the core's 2 s host-read
 # limit (plan §8), and the end-to-end test checks that in a debug build.
+# The frame crypto and JSON too, so moving the 17 MiB test frame doesn't
+# dominate the test on slower runners.
 [profile.dev.package.png]
 opt-level = 3
 [profile.dev.package.fdeflate]
@@ -93,4 +95,14 @@ opt-level = 3
 [profile.dev.package.image]
 opt-level = 3
 [profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.chacha20poly1305]
+opt-level = 3
+[profile.dev.package.chacha20]
+opt-level = 3
+[profile.dev.package.poly1305]
+opt-level = 3
+[profile.dev.package.base64]
+opt-level = 3
+[profile.dev.package.serde_json]
 opt-level = 3

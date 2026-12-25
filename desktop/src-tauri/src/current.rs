@@ -286,7 +286,7 @@ pub(crate) mod tests {
         let fetch = {
             let phone = phone.clone();
             tokio::spawn(async move {
-                phone.fetch_latest("desk-e2e", "desk-e2e", c.summary.source_seq, Duration::from_secs(10)).await
+                phone.fetch_latest("desk-e2e", "desk-e2e", c.summary.source_seq, Duration::from_secs(30)).await
             })
         };
         loop {

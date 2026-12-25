@@ -105,8 +105,11 @@ class ForegroundSyncTest {
         assertEquals(Clip.Text("desk now"), phone.clipboard.clip)
         assertTrue(desk.clips().isEmpty())
 
+        // The core doesn't trust copy times in the future, so the desk's
+        // clip is made older instead (more than the 2 s ask window).
         NativeCore.setLatestLocal(desk.handle, Clip.Text("desk again"))
-        phone.clipboard.copy(Clip.Text("phone later"), at = System.currentTimeMillis() + 60_000)
+        Thread.sleep(2_600)
+        phone.clipboard.copy(Clip.Text("phone later"))
         phone.sync()
         assertEquals(Capsule.Sent(1), phone.capsule)
         desk.waitFor(what = "phone later at desk") { desk.clips().any { it.clip == Clip.Text("phone later") } }
