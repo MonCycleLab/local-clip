@@ -149,3 +149,20 @@ PROBE reader_decoded ok 64x48
 | `scripts/smoke_two_processes.sh`、`scripts/smoke_reconnect_kick.sh` | PASS |
 
 原有测试 `unknown_messages_do_not_break_the_session` 原来用 `LatestRequest` 当「未知消息」，现在它是已知类型，改用 `FileOffer`。
+
+## T2 核心：`sync::decide`
+
+- 实现在 `core/localclip-core/src/sync.rs`，纯函数，输入输出都能序列化成 JSON（T4 接到 FFI / JNI）。
+- 按 PM 结论加了规则 0：`online_peers = 0` 时一律 `NoPeers`，在规则 5 之前判断（PRD 验收 9）。plan §4.5 同一提交更新。
+- 和原来 §4.5 写法的差别（都已写进 plan）：
+  - `remote` 改成全部拉取候选 `Vec<RemoteCandidate>`，`live` 也是 `RemoteCandidate`（带 `from`、哈希和复制时间），规则 1 的「取最新」在 `decide` 里做；`ApplyRemote` / `AskUser` 带选中的候选，宿主知道向谁取。
+  - `UpToDate` 带 `adopt`：两边都变且内容相同时，把远端版本记为已应用，下次不会再把同样的内容写一遍。
+  - 规则 2 不再比较「本机当前内容的哈希」：手机没读内容时不知道这个哈希，配置里也不存（§6.5）。内容相同只在两边都变时由规则 8 判断。
+  - 规则 9 的「标记变过」同时排除 `joined_marker`（和规则 4 一致）。
+  - Android 复制时间的可信判断（≤ 现在 + 5 秒）在 `decide` 里做。
+
+| 命令 | 结果 |
+|---|---|
+| `cd core && cargo test -p localclip-core --lib sync` | 3 passed：表格 38 个用例；穷举组合检查性质（超过一万种组合）；JSON 形状 |
+| `cd core && cargo test --workspace` | 63 passed |
+| 变异检查：去掉入组标记判断、去掉敏感跳过 | 两次都有测试失败（表格和穷举都报），恢复后全部通过 |

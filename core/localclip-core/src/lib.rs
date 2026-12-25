@@ -7,6 +7,7 @@ pub mod embed;
 pub mod latest;
 pub mod node;
 pub mod protocol;
+pub mod sync;
 pub mod transport;
 
 pub use latest::{AppliedMeta, FetchResult, LatestCandidate, PullResult, SendReport};

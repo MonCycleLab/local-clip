@@ -184,56 +184,68 @@ pub struct LatestCandidate {
 
 ### 4.5 `sync::decide`（纯函数，只吃元数据）
 
+实现在 `core/localclip-core/src/sync.rs`。输入和输出都能序列化成 JSON，供 FFI / JNI 使用（T4）。
+
 输入：
 
 ```rust
+pub type LocalMarker = i64;                     // iPhone changeCount / Android 描述时间戳
+pub struct ClipVersion { pub source: DeviceId, pub source_instance: String, pub source_seq: u64 }
 pub struct SyncState {
-    pub local_marker_handled: LocalMarker,      // 已处理过的本机剪贴板标记（iPhone changeCount / Android 描述时间戳）
-    pub remote_applied: Option<ClipVersion>,    // 最后一次应用或发出的版本：source + source_instance + source_seq
+    pub local_marker_handled: LocalMarker,      // 已处理过的本机剪贴板标记
+    pub remote_applied: Option<ClipVersion>,    // 最后一次应用或发出的版本
     pub joined_marker: Option<LocalMarker>,     // 入组时的本机标记（M11），之后不变
 }
 pub enum Local {
     Unchanged,                                  // 标记没变，没读
     Changed { version_hint: LocalMarker, hash: String,
               sensitivity: Sensitivity,         // Sensitive / NotSensitive / Unknown
-              copied_at_ms: Option<u64> },      // Android 有，且已判断可信；iPhone 为 None
+              copied_at_ms: Option<u64> },      // Android 有；iPhone 为 None
     Unreadable { marker: LocalMarker },         // iPhone：有内容但读被拒
     Unsupported { marker: LocalMarker },        // 空或格式不支持
+}
+pub struct RemoteCandidate {                    // 一个可应用的远端内容
+    pub from: DeviceId,                         // 提供它的设备（向它取内容）
+    pub version: ClipVersion,
+    pub content_hash: String,
+    pub copied_at_ms: Option<u64>,              // 换算到本机墙钟的原始复制时间；拉取的用 LatestCandidate.copied_at_ms，实时的用收到时间
 }
 pub struct DecideInput {
     pub state: SyncState,
     pub local: Local,
-    pub remote: Option<LatestSummary>,          // foreground_pull 里选出的最新一条（选法见下）
-    pub live: Vec<ClipVersion>,                 // 本轮期间实时收到、已缓冲的 ClipUpdate（见 §5.3）
+    pub remote: Vec<RemoteCandidate>,           // foreground_pull 的全部候选
+    pub live: Vec<RemoteCandidate>,             // 本轮期间实时收到、已缓冲的 ClipUpdate（见 §5.3）
+    pub online_peers: usize,                    // 拉取结束时的在线设备数
     pub now_ms: u64,
 }
 pub enum Decision {
-    UpToDate,
-    ApplyRemote { version: ClipVersion },       // 胶囊：已收到
+    UpToDate { adopt: Option<ClipVersion> },    // adopt：远端和手机的新内容相同，只把它记为已应用，不写不发
+    ApplyRemote { remote: RemoteCandidate },    // 胶囊：已收到
     SendLocal,                                  // 胶囊：已发出到 N 台
     SkipSensitive,                              // 胶囊：已跳过敏感内容 + 发送
-    AskUser { remote: ClipVersion, local_sendable: bool }, // 二选一
-    NoPeers,                                    // 没有能比较的远端；本机变化保留到下次
+    AskUser { remote: RemoteCandidate, local_sendable: bool }, // 二选一
+    NoPeers,                                    // 胶囊：不可用（没有在线设备）；本机变化保留到下次
 }
 ```
 
 规则（按顺序）：
-1. **候选**：`foreground_pull` 的摘要和本轮缓冲的实时消息放在一起，按换算后的复制时间取最新；没有时间的排在后面。
-2. **远端变了**：有候选，且它的版本（来源 + 实例 + 序号）不等于 `remote_applied`，且 `content_hash` 不等于本机当前内容。用版本而不是「时间晚于上次同步」判断，所以一次没结果的同步不会让晚到的复制永远被跳过。
+0. **没有在线对端**（`online_peers = 0`）→ `NoPeers`，不论两边变没变（PRD 验收 9：没有在线设备时显示不可用，不显示「已同步」）。
+1. **候选**：`remote` 和 `live` 放在一起，按 `copied_at_ms` 取最新；没有时间的排在有时间的后面；时间相同取列表里靠后的（实时消息排在后面）。
+2. **远端变了**：有候选，且它的版本（来源 + 实例 + 序号）不等于 `remote_applied`。用版本而不是「时间晚于上次同步」判断，所以一次没结果的同步不会让晚到的复制永远被跳过。内容和手机相同的情况在第 8 条处理（手机没读内容时不知道手机当前内容的哈希，配置里也不存哈希）。
 3. **本机变了**：`Local::Changed`。`Unchanged` 和 `Unsupported` 算没变（`Unsupported` 也推进 `local_marker_handled`）。
 4. **入组前的内容不发（M11）**：`Changed` 但本机标记等于 `joined_marker`（入组后剪贴板一直没动过）→ 当作没变。这一条只看标记，所以入组后第一次同步没有对端、或者远端没有内容，下一次也不会误发入组前的内容。
-5. 都没变 → `UpToDate`。
-6. 只有远端变了 → `ApplyRemote`。
-7. 只有本机变了 → 敏感或分类未知（`Sensitive`、`Unknown`）→ `SkipSensitive`，否则 `SendLocal`。没有在线对端时 → `NoPeers`。
+5. 都没变 → `UpToDate { adopt: None }`。`Unreadable` 但远端没变也在这里（只收不发的状态由宿主按 `Unreadable` 显示）。
+6. 只有远端变了 → `ApplyRemote`（`Unreadable` 时见第 9 条）。
+7. 只有本机变了 → 敏感或分类未知（`Sensitive`、`Unknown`）→ `SkipSensitive`，否则 `SendLocal`。
 8. 都变了：
-   - 本机和远端的 `hash` 相同 → `UpToDate`。
+   - 本机和远端的 `hash` 相同 → `UpToDate { adopt: Some(远端版本) }`。
    - 本机有可信的复制时间且远端有时间，且两者相差**超过 2 秒** → 取较新的一边（本机较新按第 7 条）。
-   - 其他情况（iPhone、时间缺失、相差在 2 秒以内）→ `AskUser`。`local_sendable` 在本机敏感或分类未知时为假，界面上「发送手机的」改成「保留手机的」，选它就什么都不发。
-9. **`Unreadable` 且远端变了**：如果本机标记自上次处理后变过（手机上有一条读不到的新内容），→ `AskUser { local_sendable: false }`，不自动覆盖；标记没变过 → `ApplyRemote`。
+   - 其他情况（iPhone、时间缺失、相差在 2 秒以内，含正好 2 秒）→ `AskUser`。`local_sendable` 在本机敏感或分类未知时为假，界面上「发送手机的」改成「保留手机的」，选它就什么都不发。
+9. **`Unreadable` 且远端变了**：如果本机标记自上次处理后变过、且不等于 `joined_marker`（手机上有一条读不到的新内容），→ `AskUser { local_sendable: false }`，不自动覆盖；否则 → `ApplyRemote`。
 
-Android 的复制时间只有在「描述时间戳 ≤ 现在 + 5 秒」时才算可信，否则按缺失处理。
+Android 的复制时间只有在「描述时间戳 ≤ 现在 + 5 秒」时才算可信，否则按缺失处理（`decide` 里判断）。
 
-单测按「入组标记 × local 四种 × 远端有无、版本是否已应用、有无时间、新旧和间隔 × 实时缓冲有无」列表格覆盖。
+单测：一张表列出各规则的典型和边界情况（含 2 秒边界、未来时间、实时缓冲比拉取新或旧）；另外穷举「入组标记 × local 各种状态和敏感分类 × 远端（无、已应用、新的，有无时间、新旧和间隔）× 实时缓冲有无 × 有无在线设备」一万多种组合，逐一检查规则保证的性质（没有在线设备一律 `NoPeers`；只发入组后、可发送的手机内容；不应用已应用过的版本；选中的总是排名最新的候选；读不到的新内容不被自动覆盖）。
 
 ### 4.6 iOS 发现后端（M7）
 - `discovery.rs` 抽出 `DiscoveryBackend` trait（注册、浏览、发现和移除事件、停止），现有 `mdns-sd` 实现原样搬进去。
@@ -307,7 +319,8 @@ char *lc_node_broadcast_image_v2(LcNode*, const char *format, uint32_t w, uint32
    SendLocal → broadcast_*_v2 → set_latest_local（不论发出几台都要设）
    SkipSensitive → 内容只留在内存，等用户点「发送」
    AskUser → 显示二选一卡片；用户选择后回到第 6 步复核再执行
-   NoPeers → 不可用（没有在线设备），可重试
+   NoPeers → 不可用（没有在线设备），可重试；本机变化的标记不推进，留到下次
+   UpToDate { adopt } → 不写不发；adopt 有值时把它记为 remote_applied
 8. 只推进实际完成的部分：读过的本机标记 → local_marker_handled；应用或发出的版本 → remote_applied。
    没有对端、拉取失败、写入失败、用户还没选时，对应的那一项不推进
 ```
