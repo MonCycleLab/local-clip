@@ -288,12 +288,27 @@ char *lc_sync_decide(const char *input_json);
 char *lc_node_broadcast_text_v2(LcNode*, const char *text, int sensitive);
 char *lc_node_broadcast_image_v2(LcNode*, const char *format, uint32_t w, uint32_t h,
                                  const uint8_t *data, size_t len, int sensitive);
+/* 配置 JSON 另有 port、discovery（"builtin" 默认 | "external"，§4.6 退路）。 */
+/* discovery = "external" 时由宿主交发现结果：json 为 {"txt":{..},"addrs":[..],"port":n}，
+   返回 1 表示解析成功；lost 传 device_id。 */
+int   lc_node_external_peer_found(LcNode*, const char *json);
+void  lc_node_external_peer_lost(LcNode*, const char *device_id);
+/* 宿主要广告的实例名、服务类型、端口和 TXT（JSON）。 */
+char *lc_node_advertisement(LcNode*);
 ```
 
 - JNI 对应新增 `nativeStartV2`、`nativeSetLatest*`、`nativeInvalidateLatest`、`nativeForegroundPull`、`nativeFetchLatest`、`nativeSyncDecide`、`nativeBroadcast*V2`。
 - **测试入口**：`nativeAddTestPeer` / `lc_node_add_test_peer` 只在 `test-support` feature 下编译。Android 的 `androidTest` 从 instrumentation 参数读测试地址再调用它；iOS 测试构建从启动参数读。CI 用 `nm` 检查发布版的 `.so` 和 xcframework 里没有这个符号。
 - 阻塞调用在宿主的后台线程上执行（iOS 用 `Task.detached`，Android 用 `Dispatchers.IO`）。
 - 事件 JSON（`embed.rs`）新增 `discovery_denied`、`latest_read_requested`。
+- 实现（T4）：
+  - C ABI 和 JNI 只做字符串和缓冲区转换，逻辑都在 `embed::Bridge`（两边共用）。配置 JSON 是 `embed::StartConfig`，只有 `device_id`、`name`、`code` 必填。
+  - `lc_node_set_latest_applied` 只传元数据：`Bridge` 记着最近收到（事件）和取到（`fetch_latest`）的两条内容，按 `source` + `source_seq` 找回；找不到或 JSON 不对只记日志。
+  - `clip_received_text` / `clip_received_image` 事件 JSON 新增 `source_instance`、`sensitive`（宿主调 `set_latest_applied` 和决定是否保存要用）。
+  - 结果 JSON：`foreground_pull` 是 `PullResult`，`fetch_latest` 是 `FetchResult`（`result` + `payload`，图片 `data` 为 base64），`broadcast_*_v2` 是 `SendReport` 或 `{"error":"too_large","bytes":..,"limit":..}`，`lc_sync_decide` 是 `Decision` 或 `{"error":"input",..}`。
+  - JNI 没有外部发现的三个函数（只有 iOS 需要退路）。
+  - 预编译产物：接口定下后（T4）重新生成并提交一次 `desktop-macos/vendor/LocalClipCore.xcframework` 和 `mobile-android/.../jniLibs`，T12 按最终核心再生成一次；中间改了核心时，本机 iOS 测试用本地生成的 xcframework，不提交。
+  - `scripts/check_ffi_exports.sh`（CI 的 macOS core job）检查头文件能编译、头文件声明和导出符号一一对应、发布版库里没有 `lc_node_add_test_peer` / `nativeAddTestPeer`。
 
 ### 4.8 CLI
 - 声明 `latest`；stdin 每输入一行文本就当作一次本机复制（`set_latest_local`），所以能当手机测试的对端。
@@ -503,7 +518,7 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | T9 | iOS 界面和首次引导（按设计稿） | 本机模拟器界面测试 | 2.5 |
 | T10 | CI：Android 任务（单测、模拟器、APK）、macOS 任务加 iOS 目标编译；本机 iOS 测试脚本（含 `simctl shutdown`） | CI 全绿；脚本跑完没有留下运行中的模拟器 | 1 |
 | T11 | 打包：APK；iPhone 用开发证书构建，写清经 Xcode 安装到真机的步骤（M15） | APK artifact；能装到真机的开发构建 | 0.5 |
-| T12 | 文档同步（§12）；重新生成 xcframework 和 jniLibs 并提交；整理手动测试清单 | 文档和代码一致；清单交付 | 1 |
+| T12 | 文档同步（§12）；重新生成 xcframework 和 jniLibs 并提交（T4 接口定下后已生成并提交过一次，落实 v0.4.0 D15「挪到手机版本的第一步」；T12 按最终核心再生成一次）；整理手动测试清单 | 文档和代码一致；清单交付 | 1 |
 
 合计约 **21.5 天**。T1–T5 只涉及 Rust 和桌面；T6–T9 是手机两端，按 M17 各写一套原生界面，可以在 T4 的接口定下后两端并行。
 

@@ -198,3 +198,21 @@ PROBE reader_decoded ok 64x48
 | `scripts/check_no_secret_logs.sh`（修复前） | 失败，指出 `LocalClipController.kt:109` |
 | `scripts/check_no_secret_logs.sh --self-test` | 8/8 条违规行被抓到，0 误报 |
 | `scripts/check_no_secret_logs.sh`（修复后） | PASS |
+
+## T4 FFI、JNI、事件 JSON
+
+- C ABI 按 plan §4.7 新增函数，外加外部发现的 `lc_node_external_peer_found` / `_lost` 和 `lc_node_advertisement`（§4.7 同步补上）；头文件只加不改（`git diff` 只有新增行）。逻辑在 `embed::Bridge`，C ABI 和 JNI 共用。
+- `lc_node_add_test_peer` / `nativeAddTestPeer` 只在两个桥接 crate 的 `test-support` feature 下编译。
+- 事件 JSON：`clip_received_*` 新增 `source_instance`、`sensitive`；`discovery_denied`、`latest_read_requested` 在 T1 / T3 已加。
+- Kotlin `NativeBridge` 只加 `external` 声明，调用方留给 Android 界面任务。
+- CLI `@latest` 在 T1 已有，`smoke_latest.sh` 是它的回环检查。
+
+| 命令 | 结果 |
+|---|---|
+| `cd core && cargo test -p localclip-ffi --features test-support` | 4 passed：配置和输入出错的返回；`lc_sync_decide`；两个节点只用 `lc_*` 函数经回环完成拉取、取内容、按元数据应用（含转发后保留原来源）、文字和图片广播、敏感发送、清空当前内容、广告信息；外部发现经 C ABI 上线 |
+| `scripts/check_ffi_exports.sh` | PASS：头文件能编译，声明和导出一一对应，发布版没有测试钩子 |
+| 变异检查：头文件删掉 `lc_node_advertisement` 的声明 | 脚本报 `exported but not declared: lc_node_advertisement`，恢复后通过 |
+| `cd core && cargo test --workspace` | 71 passed |
+| `cd core && cargo test --test two_node -- --ignored` | 1 passed |
+| `cd desktop/src-tauri && cargo test` | 57 passed, 6 ignored |
+| `cargo build --target aarch64-apple-ios(-sim) -p localclip-ffi`、`cargo build -p localclip-jni --features test-support` | 都通过 |

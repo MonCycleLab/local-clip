@@ -70,6 +70,14 @@ jobs:
       - name: Unit tests
         run: cargo test --workspace
 
+      # v0.5.0 C ABI end to end over loopback (lc_node_add_test_peer).
+      - name: FFI tests (test-support)
+        run: cargo test -p localclip-ffi --features test-support
+
+      - name: C header matches exports; release libraries without test hooks
+        if: matrix.os == 'macos-latest'
+        run: ../scripts/check_ffi_exports.sh
+
       # Release builds must not contain the test-only loopback hooks
       # (`test-support`: Node::add_static_peer, CLI --peer).
       - name: Release builds exclude test-support
@@ -191,6 +199,46 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim
           script: bash scripts/probes/run_android_probes.sh
+
+  # v0.5.0 plan §4.7: the committed jniLibs come from this job (artifact
+  # "jniLibs"; scripts/build_android_libs.sh with the runner's NDK). Release
+  # .so files must export the v0.5.0 JNI functions and no test hook.
+  android-libs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Build jniLibs
+        run: ANDROID_NDK_HOME="$ANDROID_NDK_LATEST_HOME" scripts/build_android_libs.sh
+
+      - name: Exports and no test hook
+        run: |
+          NM="$ANDROID_NDK_LATEST_HOME/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-nm"
+          for so in mobile-android/app/src/main/jniLibs/*/liblocalclip_jni.so; do
+            syms="$("$NM" -D --defined-only "$so")"
+            for f in nativeStartV2 nativeSetLatestLocalText nativeSetLatestLocalImage nativeSetLatestApplied \
+                     nativeInvalidateLatest nativeForegroundPull nativeFetchLatest nativeSyncDecide \
+                     nativeBroadcastTextV2 nativeBroadcastImageV2; do
+              echo "$syms" | grep -q "Java_com_localclip_android_NativeBridge_${f}$" || { echo "$so: missing $f"; exit 1; }
+            done
+            if echo "$syms" | grep -q nativeAddTestPeer; then echo "$so exports nativeAddTestPeer"; exit 1; fi
+            echo "$so ok"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jniLibs
+          path: mobile-android/app/src/main/jniLibs
+          retention-days: 14
 
   # T13 / D37: record what macOS 15 and 26 report for accessBehavior and
   # how long one text read takes. Read-only, data only: never fails the run

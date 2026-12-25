@@ -22,4 +22,17 @@ object NativeBridge {
     external fun nativeBlockDevice(handle: Long, deviceId: String)
     external fun nativeUnblockDevice(handle: Long, deviceId: String)
     external fun nativeFree(handle: Long)
+
+    // v0.5.0 (docs/v0.5.0/plan.md §4.7). JSON shapes as in the C header;
+    // the blocking ones (pull, fetch, broadcast*V2) run on Dispatchers.IO.
+    external fun nativeStartV2(configJson: String): Long
+    external fun nativeSetLatestLocalText(handle: Long, text: String)
+    external fun nativeSetLatestLocalImage(handle: Long, format: String, width: Int, height: Int, data: ByteArray)
+    external fun nativeSetLatestApplied(handle: Long, metaJson: String)
+    external fun nativeInvalidateLatest(handle: Long)
+    external fun nativeForegroundPull(handle: Long, knownJson: String, deadlineMs: Int): String
+    external fun nativeFetchLatest(handle: Long, from: String, source: String, sourceSeq: Long, timeoutMs: Int): String
+    external fun nativeSyncDecide(inputJson: String): String
+    external fun nativeBroadcastTextV2(handle: Long, text: String, sensitive: Boolean): String
+    external fun nativeBroadcastImageV2(handle: Long, format: String, width: Int, height: Int, data: ByteArray, sensitive: Boolean): String
 }

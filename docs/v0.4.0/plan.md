@@ -70,7 +70,7 @@
 | D35 | **v0.4.0 的 Mac 包只出 arm64**（`LocalClip_0.4.0_aarch64.dmg`）：构建机是 Apple 芯片，包只用于自己的设备（D28）。要在 Intel Mac 上用，另出 x86_64 或 universal 包（rustup 已装 `x86_64-apple-darwin`）；正式发布出不出 universal 放到 §1.3 R2 一起定 | T9、§1.3 |
 | D36 | **同一实例的重复连接，两端按同一个连接标识留同一条**（替代 D25 里「`instance_id` 相同时留旧的」；「`instance_id` 不同时新连接替换旧会话」不变）：① 本机对同一 `device_id` 同时只跑一个拨号任务；② 每条连接有一个两端算出来相同的 `conn_id`（握手两个随机数排序后拼接，不改协议）；③ `instance_id` 相同的重复连接留 `conn_id` 小的那条，新连接的更小就静默替换旧会话。原因：「留先到的」在两端可能选中不同的两条，结果两条都被关，刚连上就掉线约 5 秒并丢内容（CI run 51622150845 的 `two_node` 偶发失败）。dmg 和 MSI 不单独重打，用 CI 产物 | §3.3、T12、§12 |
 | D37 | **`default` 的防反复弹框保护改为看「读取有没有被系统拦下来等用户」**：`default` 下读一段 ≤ 1 MiB 的内容耗时 ≥ 1 秒算一次慢读，连续 2 次慢读后仍是 `default` 才转 `needs_allow`；点 Allow access 后那次读取不慢且仍是 `default`，就回到 `ok`。不按系统版本区分，也不设最低系统版本：哪个版本开始默认弹框没有可靠数据，15.4 起还有开发者预览开关。这样 15.4–26.x 上系统不弹框时照常后台读，真弹框的系统上最多弹 2 次就停。替代 §6.2 原来的「连续两次读完仍是 `default` 就停」（那样在报 `default` 但不弹框的系统上，复制两次就不再发送，用户也恢复不了） | §6.2、T13、§10.2 验收 10、§12 |
-| D15 | 核心改动必须保证 `localclip-ffi` 和 `localclip-jni` 仍能编译，C 头文件 ABI 不变。重新生成 xcframework 和 jniLibs **挪到手机版本的第一步**，v0.4.0 不动 `desktop-macos/vendor/` 和 `mobile-android/.../jniLibs/` 下的二进制（它们仍是 v1 时 `ca7e24e` 的构建，和 v0.4.0 桌面端不兼容；见 test-record.md T11） | AGENTS.md §8 |
+| D15 | 核心改动必须保证 `localclip-ffi` 和 `localclip-jni` 仍能编译，C 头文件 ABI 不变。重新生成 xcframework 和 jniLibs **挪到手机版本的第一步**，v0.4.0 不动 `desktop-macos/vendor/` 和 `mobile-android/.../jniLibs/` 下的二进制（它们仍是 v1 时 `ca7e24e` 的构建，和 v0.4.0 桌面端不兼容；见 test-record.md T11）。v0.5.0 落实：T4 接口定下后重新生成并提交一次，T12 再生成一次（docs/v0.5.0/plan.md） | AGENTS.md §8 |
 
 ### 1.2 未决（不写成既成事实，需要谁定写在后面）
 
