@@ -1,7 +1,7 @@
 # LocalClip v0.5.0 技术方案：手机端（iOS + Android）文字和图片同步
 
-> 状态：**定稿**（U1 界面技术待决，确定后补入 §9.1 和 §11）。需求和验收标准见 [prd.md](prd.md)；本文只讲怎么做。
-> 基线：v0.4.0 合入后的 `main`（协议 v2、`instance_id`、桌面 Tauri 应用）。本分支在 v0.4.0 合入后变基到 `main`；所有代码任务（T1 起）都在变基之后、以含 v0.4.0 的代码为基础开始。v0.4.0 的方案见 `docs/v0.4.0/plan.md`，本文沿用其中的决定编号（D1–D35），新决定从 M1 开始编号。
+> 状态：**定稿**。需求和验收标准见 [prd.md](prd.md)；本文只讲怎么做。
+> 基线：v0.4.0 合入后的 `main`（协议 v2、`instance_id`、桌面 Tauri 应用）。本分支已变基到含 v0.4.0 的 `main`；所有任务都以含 v0.4.0 的代码为基础。v0.4.0 的方案见 `docs/v0.4.0/plan.md`，本文沿用其中的决定编号（D1–D35），新决定从 M1 开始编号。
 
 ---
 
@@ -43,14 +43,11 @@
 | M14 | 桌面也跳过敏感内容：macOS 认 `org.nspasteboard.ConcealedType` 和 `org.nspasteboard.TransientType`；Windows 认 `ExcludeClipboardContentFromMonitorProcessing`，以及 `CanIncludeInClipboardHistory` 值为 0 这类标记。桌面不做手动发送入口，只跳过并记 debug 日志 | 密码管理器复制的密码不应同步给全组；和手机规则一致（§8） |
 | M15 | v0.5.0 不出 TestFlight 包：iPhone 用开发证书经 Xcode 安装到真机，真机部分在手动测试清单里验证。TestFlight 到公开发布时再定 | 本版本以自动化测试和真机手动测试为准 |
 | M16 | 开发期间不做真机探针，真机部分全部放到最后统一测试。iOS 局域网发现的退路（§4.6）在 T3 里一并做好接口和开关，真机发现 `dns_sd` 后端有问题时可以直接切换 | 开发期间不占用测试者的时间；切换的返工风险记在 §13 |
+| M17 | 手机界面做两套原生：iOS 用 SwiftUI，Android 用 Jetpack Compose；同步逻辑在 Rust 核心（M3），两端只负责界面和系统接口。不做 Compose Multiplatform | 同步规则已在核心，跨平台界面能省下的只剩界面层；手机画面少、和系统结合的地方多；能直接复用现有的 Swift 封装和 Android 工程，构建链最短（§9.1） |
 
 ### 1.2 未决
 
-| # | 问题 | 选项和建议 | 影响 |
-|---|---|---|---|
-| U1 | 手机界面用什么做 | **A. 两套原生界面**（iOS SwiftUI、Android Jetpack Compose），同步逻辑放 Rust 核心（M3）。**B. Compose Multiplatform 一套界面**，先花 2–3 天做 iPhone 小样，不行退回 A。**建议 A**，理由见 §9.1。选 B 时按 §9.2 做小样，通过标准写在那里 | T7、T9 的做法和估时；T1–T5 不受影响，可以先开工；U1 确定前 T6–T9 不开始 |
-
-U2（接口）、U3（桌面敏感内容）、U4（TestFlight）、U5（早期真机探针）已分别由 M13、M14、M15、M16 关闭。
+无。U1（界面技术）、U2（接口）、U3（桌面敏感内容）、U4（TestFlight）、U5（早期真机探针）已分别由 M17、M13、M14、M15、M16 关闭。
 
 ---
 
@@ -415,23 +412,15 @@ char *lc_node_broadcast_image_v2(LcNode*, const char *format, uint32_t w, uint32
 
 ## 9. 界面实现
 
-### 9.1 技术选择（U1）
+### 9.1 技术选择（M17）
 
-| | A. 两套原生（建议） | B. Compose Multiplatform |
-|---|---|---|
-| 界面代码 | SwiftUI 和 Compose 各写一套；画面不多（主界面、胶囊、二选一卡片、加入组、组与设备、设置、引导） | 一套 |
-| 同步逻辑 | 放 Rust（M3），两端只是调用 | 同样放 Rust；Kotlin 侧也可以共享编排代码 |
-| 和系统的结合 | 直接用 `UIPasteboard`、`NWPathMonitor`、系统设置跳转、Keystore | iOS 部分要写 `expect/actual` 或 Swift 互操作 |
-| 现有基础 | `LocalClipKit` 已经有 Swift 侧的核心封装和钥匙串；Android 已是 Compose | iOS 侧要新建 Kotlin/Native 工程，经 cinterop 调 C 头文件 |
-| 构建和测试 | Xcode 工程和 Gradle 各自独立，iOS 在本机 xcodebuild、Android 在 CI | iOS 构建要经 Gradle 出 framework 再进 Xcode，本机构建链更长 |
-| 估时 | 两端界面合计约 5 天 | 小样 2–3 天 + 界面约 3.5 天 + 集成风险 |
+两套原生界面：
+- iOS：SwiftUI，放在现有 `LocalClipiOS` target 里，经 `LocalClipKit` 的 Swift 封装调用 C ABI；剪贴板、`NWPathMonitor`、系统设置跳转直接用系统接口（§6）。
+- Android：Jetpack Compose，沿用现有 Gradle 工程，经 JNI 调用核心；剪贴板、Keystore、`FileProvider` 直接用系统接口（§7）。
+- 两端共享的只有 Rust 核心（同步规则 `sync::decide`、LatestStore、协议），界面和平台代码各写一套，不引入 Kotlin/Native 或 Compose Multiplatform。
+- 构建和测试各自独立：iOS 在本机 xcodebuild 加模拟器，Android 在 CI（§10.2）。
 
-建议 A。理由：同步规则已经下沉到 Rust 核心，B 能省下的只剩界面这一层，而手机界面画面少、和系统结合的地方多；A 能直接复用现有的 Swift 封装和 Android 工程，构建链最短，风险最低。
-
-### 9.2 如果选 B：小样的通过标准
-2–3 天内，在 iPhone 模拟器上做到：① 经 cinterop 调用 `lc_node_start_v2` 并和 CLI 对端收发文本；② 主界面和胶囊按设计稿画出来，滚动和点击无明显卡顿；③ 读写 `UIPasteboard`（经 `expect/actual`）；④ `xcodebuild test` 能在本机跑通一个界面测试。任一项做不到就退回 A，已经写好的 Rust 和 Android 部分不受影响。
-
-### 9.3 画面清单（按设计稿手机部分）
+### 9.2 画面清单（按设计稿手机部分）
 - 主界面：顶部（Logo、组与设备、设置）、连接状态（平台头像 + 「N devices connected」，或不在 Wi‑Fi 提示和按钮）、本地网络权限提示条、最近收到卡片、最近发出卡片、底部同步胶囊（§5.6 全部状态）、二选一卡片。
 - 首次引导（只在 iPhone）：允许从其他 App 粘贴。
 - 加入组 / 新建组、组与设备（组码、复制、设备列表、新建组、加入另一个组）、设置（设备名、关于和版本、源码链接）：按设计稿手机部分对应画面。设计稿里文件相关的卡片和状态（收到文件、大文件）不在本版本实现。
@@ -490,7 +479,7 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | T11 | 打包：APK；iPhone 用开发证书构建，写清经 Xcode 安装到真机的步骤（M15） | APK artifact；能装到真机的开发构建 | 0.5 |
 | T12 | 文档同步（§12）；重新生成 xcframework 和 jniLibs 并提交；整理手动测试清单 | 文档和代码一致；清单交付 | 1 |
 
-合计约 **21.5 天**（按 U1 选 A）。所有任务（含 T0）都等本分支变基到含 v0.4.0 的 `main` 之后再开始。T1–T5 只涉及 Rust 和桌面，不依赖 U1。T6–T9 等 U1 定了再开始。
+合计约 **21.5 天**。T1–T5 只涉及 Rust 和桌面；T6–T9 是手机两端，按 M17 各写一套原生界面，可以在 T4 的接口定下后两端并行。
 
 ---
 
@@ -499,7 +488,7 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 | 文件 | 改什么 |
 |---|---|
 | `03-platform-constraints.md` | Android：10+ 只有输入法或焦点 App 能读剪贴板，12+ 读内容有系统提示，13+ 的敏感标记；去掉「无障碍服务能后台读剪贴板」的说法。iOS：「允许粘贴」的三种设置、`changeCount` 和类型检查不弹框、本地网络权限、组播权限和为什么走 `dns_sd` |
-| `04-tech-stack.md` | 手机端：iOS SwiftUI、Android Compose（按 U1 结果写）；去掉 `security-crypto`；iOS 发现走 `dns_sd` |
+| `04-tech-stack.md` | 手机端：iOS SwiftUI、Android Jetpack Compose（M17），不用 Compose Multiplatform；去掉 `security-crypto`；iOS 发现走 `dns_sd` |
 | `05-architecture.md` | 前台同步流程、LatestStore、`sync::decide`、发现后端抽象 |
 | `06-protocol-spec.md` | `LatestRequest` / `LatestReply` 正式定义（§3） |
 | `07-directory-structure.md` | Android 删掉的文件；`discovery/` 拆分 |
@@ -533,7 +522,7 @@ T12 时整理成勾选表，每项写清操作和通过标准：
 
 ## 14. 复核记录
 
-单轮复核（基于 `d19f521`）提出 7 项必改，都已处理：
+单轮复核（基于初稿）提出 7 项必改，都已处理：
 
 | # | 问题 | 处理位置 |
 |---|---|---|
