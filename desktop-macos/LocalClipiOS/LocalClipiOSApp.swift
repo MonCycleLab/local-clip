@@ -9,6 +9,33 @@ struct LocalClipiOSApp: App {
     @Environment(\.scenePhase) private var scenePhase
     @StateObject private var controller: PhoneController
 
+    /// UI tests drive fixed state instead of the controller (debug builds only).
+    private static var uiTest: Bool {
+        #if DEBUG
+        return UITestFixture.scenario != nil
+        #else
+        return false
+        #endif
+    }
+
+    @ViewBuilder private var root: some View {
+        #if DEBUG
+        if let scenario = UITestFixture.scenario {
+            FixtureRoot(model: FixtureModel(scenario))
+        } else {
+            live
+        }
+        #else
+        live
+        #endif
+    }
+
+    private var live: some View {
+        PhoneRootView()
+            .environmentObject(controller)
+            .environmentObject(controller.engine)
+    }
+
     init() {
         LocalClipCore.initLogging()
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
@@ -21,11 +48,10 @@ struct LocalClipiOSApp: App {
 
     var body: some Scene {
         WindowGroup {
-            PhoneRootView()
-                .environmentObject(controller)
-                .environmentObject(controller.engine)
+            root
         }
         .onChange(of: scenePhase) { _, phase in
+            guard !Self.uiTest else { return }
             switch phase {
             case .active:
                 controller.enterForeground()

@@ -306,3 +306,17 @@ PROBE reader_decoded ok 64x48
 | `xcodebuild -scheme LocalClipiOS -destination 'generic/platform=iOS Simulator' build` | 成功 |
 | `xcodebuild -scheme LocalClipMac build` | 成功（包的 iOS 最低版本改动不影响 Mac） |
 | `scripts/check_no_secret_logs.sh` | PASS |
+
+## T9 iOS 界面
+
+- 实现见 plan §9.4。`SyncEngineTests` 新增 1 个：复制按钮写回的内容记作本 App 自己写入，下次同步不当作本机新复制（`copyAgain`）。包内测试共 33 个。
+- 界面测试 `LocalClipiOSUITests`（14 个），App 用 `-uiTestScenario` 显示固定状态，不起节点、不碰剪贴板：说明页 → 首次启动 → 输满第 6 位自动加入 → 允许粘贴引导；首次启动新建组；组码丢失时跳过说明页并说明原因；主界面两张卡片、连接状态和胶囊；已收到 3 秒后回到已同步；胶囊 9 种文案（每种一个固定状态）；二选一卡片两种选法；已跳过敏感内容的发送按钮；本地网络关闭的提示条和不在 Wi‑Fi；只收不发提示；组页复制组码和停止同步；组页新建组；加入另一个组；改设备名。
+- 调试中的问题：SwiftUI 给元素选的无障碍类型和预想的不同（连接状态是文本、胶囊是按钮），测试改成按标识符查任意类型；二选一按钮的标签带了预览文字，改成按前缀查；确认框的按钮有出现动画，等可点再点，记录的操作也等它更新后再比较；胶囊文案原来靠一个隐藏按钮切换，太小点不中，改成每种文案一个固定状态。
+- Release 构建不带固定状态：`run_ios_tests.sh` 最后编 Release，在整个 `.app` 里找不到 `uiTestScenario`、`FixtureModel`；同样的检查在 Debug 构建里能找到（对照）。
+
+| 命令 | 结果 |
+|---|---|
+| `swift test`（`desktop-macos/LocalClipKit`，macOS） | 33 个测试，0 失败 |
+| `scripts/run_ios_tests.sh`（iOS 模拟器，脚本自己启动并关闭） | 包内 33 个测试，1 跳过（钥匙串），0 失败；界面测试 14 个，0 失败；Release 不带固定状态 |
+| `xcodebuild -scheme LocalClipMac build` | 成功 |
+| `scripts/check_no_secret_logs.sh` | PASS |

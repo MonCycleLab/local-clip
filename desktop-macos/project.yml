@@ -68,6 +68,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.localclip.ios
         PRODUCT_NAME: LocalClip
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_FILE: LocalClipiOS/Info.plist
         CODE_SIGN_ENTITLEMENTS: LocalClipiOS/LocalClipiOS.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"   # iPhone + iPad
@@ -77,6 +78,22 @@ targets:
     dependencies:
       - package: LocalClipKit
       - target: LocalClipShare
+    scheme:
+      testTargets: [LocalClipiOSUITests]
+
+  # UI tests over fixed state (debug builds, -uiTestScenario); no node, no pasteboard.
+  LocalClipiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: LocalClipiOSUITests
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.localclip.ios.uitests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: LocalClipiOS
+    dependencies:
+      - target: LocalClipiOS
 
   LocalClipShare:
     type: app-extension

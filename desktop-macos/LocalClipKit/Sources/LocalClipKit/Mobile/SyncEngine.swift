@@ -27,12 +27,26 @@ public struct PendingChoice: Equatable, Sendable {
     public var localClip: Clip?
     public var localSendable: Bool
     public var marker: Int64
+
+    public init(remote: RemoteCandidate, fromName: String, remoteClip: Clip?, localClip: Clip?, localSendable: Bool, marker: Int64) {
+        self.remote = remote
+        self.fromName = fromName
+        self.remoteClip = remoteClip
+        self.localClip = localClip
+        self.localSendable = localSendable
+        self.marker = marker
+    }
 }
 
 /// Sensitive local content waiting for the Send button (memory only).
 public struct PendingSensitive: Equatable, Sendable {
     public var clip: Clip
     public var marker: Int64
+
+    public init(clip: Clip, marker: Int64) {
+        self.clip = clip
+        self.marker = marker
+    }
 }
 
 /// "Last received / last sent" cards; memory only (plan §5.6).
@@ -41,6 +55,13 @@ public struct RecentItem: Equatable, Sendable {
     public var device: String
     public var atMs: UInt64
     public var sentTo: Int = 0
+
+    public init(clip: Clip, device: String, atMs: UInt64, sentTo: Int = 0) {
+        self.clip = clip
+        self.device = device
+        self.atMs = atMs
+        self.sentTo = sentTo
+    }
 }
 
 public struct SyncUI: Equatable, Sendable {
@@ -51,6 +72,16 @@ public struct SyncUI: Equatable, Sendable {
     public var sent: [RecentItem] = []
     /// Reading was refused this session (plan §6.3): receive only.
     public var receiveOnly = false
+
+    public init(capsule: SyncCapsule = .idle, choice: PendingChoice? = nil, sensitive: PendingSensitive? = nil,
+                received: [RecentItem] = [], sent: [RecentItem] = [], receiveOnly: Bool = false) {
+        self.capsule = capsule
+        self.choice = choice
+        self.sensitive = sensitive
+        self.received = received
+        self.sent = sent
+        self.receiveOnly = receiveOnly
+    }
 }
 
 /// What the engine needs from the app around it.
@@ -291,6 +322,17 @@ public final class SyncEngine: ObservableObject {
         busy = true
         defer { finishOperation() }
         _ = await send(clip, state: host.syncState, marker: Int64(pasteboard.changeCount), adopt: nil)
+    }
+
+    /// Copy button on a recent card or the invite card: write `clip` again as
+    /// the app's own write, so the next sync doesn't take it for a new local
+    /// copy and send it (the group code goes in marked sensitive).
+    public func copyAgain(_ clip: Clip, sensitive: Bool = false) {
+        guard !busy else { return }
+        let marker = Int64(pasteboard.write(clip, sensitive: sensitive))
+        var s = host.syncState
+        s.localMarkerHandled = marker
+        host.saveSyncState(s)
     }
 
     /// A live `ClipUpdate`: buffered during a sync, else written now (§5.1).

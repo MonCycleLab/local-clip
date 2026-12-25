@@ -158,6 +158,17 @@ final class SyncEngineTests: XCTestCase {
         XCTAssertEqual((core.lastInput?["remote"] as? [Any])?.count, 0)
     }
 
+    func testCopyAgainIsAnOwnWriteNotANewLocalCopy() async {
+        engine.copyAgain(.text("427315"), sensitive: true)
+        XCTAssertEqual(pb.writes.count, 1)
+        XCTAssertEqual(pb.writes.first?.0, .text("427315"))
+        XCTAssertEqual(pb.writes.first?.1, true)
+        XCTAssertEqual(host.syncState.localMarkerHandled, Int64(pb.changeCount))
+        await sync()
+        XCTAssertEqual(localState, "unchanged")
+        XCTAssertTrue(core.broadcasts.isEmpty)
+    }
+
     func testUnchangedMarkerIsNotRead() async {
         pb.copy(.text("phone"))
         host.syncState = SyncState(localMarkerHandled: 1)

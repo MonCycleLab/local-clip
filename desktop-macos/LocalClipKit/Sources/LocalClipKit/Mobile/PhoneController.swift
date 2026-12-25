@@ -8,6 +8,12 @@ public struct PhoneUI: Equatable, Sendable {
         public var name: String
         public var platform: String
         public var id: String { deviceId }
+
+        public init(deviceId: String, name: String, platform: String) {
+            self.deviceId = deviceId
+            self.name = name
+            self.platform = platform
+        }
     }
 
     public var deviceName = ""
@@ -19,6 +25,17 @@ public struct PhoneUI: Equatable, Sendable {
     /// The stored code couldn't be read: back to joining, never a new code (plan §6.5).
     public var secretLost = false
     public var onboardingDone = false
+
+    public init(deviceName: String = "", groupCode: String? = nil, peers: [Peer] = [], onWifi: Bool = true,
+                localNetworkOff: Bool = false, secretLost: Bool = false, onboardingDone: Bool = false) {
+        self.deviceName = deviceName
+        self.groupCode = groupCode
+        self.peers = peers
+        self.onWifi = onWifi
+        self.localNetworkOff = localNetworkOff
+        self.secretLost = secretLost
+        self.onboardingDone = onboardingDone
+    }
 }
 
 /// Plan §5.1 / §6: the node runs only while the app is in the foreground
@@ -148,12 +165,23 @@ public final class PhoneController: ObservableObject {
         }
     }
 
+    /// Settings: new device name; peers see it after the node restarts.
     public func rename(_ name: String) {
-        let n = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !n.isEmpty else { return }
+        let n = String(name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(64))
+        guard !n.isEmpty, n != state.deviceName else { return }
         state.deviceName = n
         ui.deviceName = n
         stateFile.save(state)
+        Task {
+            await stopNode()
+            if foreground { await startNode() }
+        }
+    }
+
+    /// "Copy code" on the invite card: never sent (marked sensitive, own write).
+    public func copyGroupCode() {
+        guard let code = secret?.code else { return }
+        engine.copyAgain(.text(code), sensitive: true)
     }
 
     public func block(_ deviceId: String) {

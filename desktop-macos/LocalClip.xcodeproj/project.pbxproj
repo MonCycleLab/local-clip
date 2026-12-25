@@ -7,10 +7,15 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		1236F7268258FAB7A6D1E8A8 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = B78133744718018DDF3046E5 /* Theme.swift */; };
+		1C3A785604B0D7C8DF8BE3BC /* Components.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3ECAC3F0C11AA1DDEB19C5E7 /* Components.swift */; };
+		26D73016678A2963FF318923 /* UITestFixture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BD9F619D3B7E40AD006CF4C /* UITestFixture.swift */; };
 		2840B16509B0FD324C5047FB /* LocalClipiOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = F30EAE1D731E6FEFBB057913 /* LocalClipiOSApp.swift */; };
 		342FAC2EDE1F25365E53FC2E /* LocalClipShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 249D67BB07FEA2F44762A6CA /* LocalClipShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5382CD1DB2009EA443333217 /* LocalClipKit in Frameworks */ = {isa = PBXBuildFile; productRef = D356BEF93A620B6A7FCB57C8 /* LocalClipKit */; };
 		5D4DDBB01A813AE215BDD809 /* LocalClipMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D60EC2C3FD9AFB43E5FE95F /* LocalClipMacApp.swift */; };
+		68C65C481D20F179515118A1 /* PhoneScreensUITests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D2344F8E7198EB8BDC67809 /* PhoneScreensUITests.swift */; };
+		9DAD29514E2D249D236EB3D7 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = CCCF667A90B6670194091CCA /* Assets.xcassets */; };
 		AC635A78F977DC4567D4F47D /* PhoneRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 142C9AED1002B27DB7575C5E /* PhoneRootView.swift */; };
 		B666BAA72638B3FA14BBB80A /* MacClipboardProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7283D26F6B1ABBA278516908 /* MacClipboardProvider.swift */; };
 		C1309DE59D60BDD9F7E9FFE6 /* LocalClipKit in Frameworks */ = {isa = PBXBuildFile; productRef = DBEB57AF5ED01C0541BDBA99 /* LocalClipKit */; };
@@ -19,6 +24,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		32A4D1038699977DC0DA83FE /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 520787F779FA4E0C68E74B05 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = C991F4DC8A46868DFBA9EFC8;
+			remoteInfo = LocalClipiOS;
+		};
 		9C40AFB4BA326DC034A1275E /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 520787F779FA4E0C68E74B05 /* Project object */;
@@ -43,14 +55,20 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		0D2344F8E7198EB8BDC67809 /* PhoneScreensUITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneScreensUITests.swift; sourceTree = "<group>"; };
 		0D60EC2C3FD9AFB43E5FE95F /* LocalClipMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalClipMacApp.swift; sourceTree = "<group>"; };
 		142C9AED1002B27DB7575C5E /* PhoneRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRootView.swift; sourceTree = "<group>"; };
+		2398D60E353AD66E5678A660 /* LocalClipiOSUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = LocalClipiOSUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		249D67BB07FEA2F44762A6CA /* LocalClipShare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = LocalClipShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		33968AF0244030A96FF32776 /* LocalClipKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LocalClipKit; path = LocalClipKit; sourceTree = SOURCE_ROOT; };
+		3ECAC3F0C11AA1DDEB19C5E7 /* Components.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Components.swift; sourceTree = "<group>"; };
 		529D81F0BF6AF404607EC305 /* LocalClipiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LocalClipiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		7283D26F6B1ABBA278516908 /* MacClipboardProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacClipboardProvider.swift; sourceTree = "<group>"; };
+		7BD9F619D3B7E40AD006CF4C /* UITestFixture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UITestFixture.swift; sourceTree = "<group>"; };
 		7E6420066E41AEA6610B5F4B /* LocalClipMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LocalClipMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9307DE20840D15BC327CB137 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
+		B78133744718018DDF3046E5 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
+		CCCF667A90B6670194091CCA /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		F30EAE1D731E6FEFBB057913 /* LocalClipiOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalClipiOSApp.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -86,6 +104,7 @@
 			isa = PBXGroup;
 			children = (
 				CD2F8FE521F71353657E66B1 /* LocalClipiOS */,
+				5E8C7DE0E576D70E658BC51D /* LocalClipiOSUITests */,
 				D87AEDE5969AB5DEAD455418 /* LocalClipMac */,
 				87B48200D754816B0F1382FF /* LocalClipShare */,
 				E9B3E4F91EC903AA7A433368 /* Packages */,
@@ -93,10 +112,19 @@
 			);
 			sourceTree = "<group>";
 		};
+		5E8C7DE0E576D70E658BC51D /* LocalClipiOSUITests */ = {
+			isa = PBXGroup;
+			children = (
+				0D2344F8E7198EB8BDC67809 /* PhoneScreensUITests.swift */,
+			);
+			path = LocalClipiOSUITests;
+			sourceTree = "<group>";
+		};
 		65A176DDD00AFAC4E9DC7010 /* Products */ = {
 			isa = PBXGroup;
 			children = (
 				529D81F0BF6AF404607EC305 /* LocalClipiOS.app */,
+				2398D60E353AD66E5678A660 /* LocalClipiOSUITests.xctest */,
 				7E6420066E41AEA6610B5F4B /* LocalClipMac.app */,
 				249D67BB07FEA2F44762A6CA /* LocalClipShare.appex */,
 			);
@@ -114,8 +142,12 @@
 		CD2F8FE521F71353657E66B1 /* LocalClipiOS */ = {
 			isa = PBXGroup;
 			children = (
+				CCCF667A90B6670194091CCA /* Assets.xcassets */,
+				3ECAC3F0C11AA1DDEB19C5E7 /* Components.swift */,
 				F30EAE1D731E6FEFBB057913 /* LocalClipiOSApp.swift */,
 				142C9AED1002B27DB7575C5E /* PhoneRootView.swift */,
+				B78133744718018DDF3046E5 /* Theme.swift */,
+				7BD9F619D3B7E40AD006CF4C /* UITestFixture.swift */,
 			);
 			path = LocalClipiOS;
 			sourceTree = "<group>";
@@ -159,6 +191,24 @@
 			productReference = 249D67BB07FEA2F44762A6CA /* LocalClipShare.appex */;
 			productType = "com.apple.product-type.app-extension";
 		};
+		7B3F2B076DD3AD3F73A77F03 /* LocalClipiOSUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 765D8C109122EC88A057DA49 /* Build configuration list for PBXNativeTarget "LocalClipiOSUITests" */;
+			buildPhases = (
+				4DB2D1EFFAE652287825C666 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				955AF4B20BFF98A1EA8D9D84 /* PBXTargetDependency */,
+			);
+			name = LocalClipiOSUITests;
+			packageProductDependencies = (
+			);
+			productName = LocalClipiOSUITests;
+			productReference = 2398D60E353AD66E5678A660 /* LocalClipiOSUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		B95B1191199173290CC8D642 /* LocalClipMac */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = B0EC4EB6016FDD4666B09A7D /* Build configuration list for PBXNativeTarget "LocalClipMac" */;
@@ -183,6 +233,7 @@
 			buildConfigurationList = 2CEA2B460ADB45AD578F4C20 /* Build configuration list for PBXNativeTarget "LocalClipiOS" */;
 			buildPhases = (
 				0CCB2505E1B33BD24BB639B4 /* Sources */,
+				06B11A8638F38D57C567C1F9 /* Resources */,
 				89F5EAF7E73C56D815A36B98 /* Frameworks */,
 				46627AEC4B1B444BC2405F8B /* Embed Foundation Extensions */,
 			);
@@ -211,6 +262,11 @@
 					7188A631D93F41AFC0822E35 = {
 						DevelopmentTeam = "";
 						ProvisioningStyle = Automatic;
+					};
+					7B3F2B076DD3AD3F73A77F03 = {
+						DevelopmentTeam = "";
+						ProvisioningStyle = Automatic;
+						TestTargetID = C991F4DC8A46868DFBA9EFC8;
 					};
 					B95B1191199173290CC8D642 = {
 						DevelopmentTeam = "";
@@ -241,18 +297,33 @@
 			targets = (
 				B95B1191199173290CC8D642 /* LocalClipMac */,
 				C991F4DC8A46868DFBA9EFC8 /* LocalClipiOS */,
+				7B3F2B076DD3AD3F73A77F03 /* LocalClipiOSUITests */,
 				7188A631D93F41AFC0822E35 /* LocalClipShare */,
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		06B11A8638F38D57C567C1F9 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9DAD29514E2D249D236EB3D7 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		0CCB2505E1B33BD24BB639B4 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				1C3A785604B0D7C8DF8BE3BC /* Components.swift in Sources */,
 				2840B16509B0FD324C5047FB /* LocalClipiOSApp.swift in Sources */,
 				AC635A78F977DC4567D4F47D /* PhoneRootView.swift in Sources */,
+				1236F7268258FAB7A6D1E8A8 /* Theme.swift in Sources */,
+				26D73016678A2963FF318923 /* UITestFixture.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -261,6 +332,14 @@
 			buildActionMask = 2147483647;
 			files = (
 				D670D48BC8DFC4AB5593A8E1 /* ShareViewController.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		4DB2D1EFFAE652287825C666 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				68C65C481D20F179515118A1 /* PhoneScreensUITests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -281,9 +360,31 @@
 			target = 7188A631D93F41AFC0822E35 /* LocalClipShare */;
 			targetProxy = 9C40AFB4BA326DC034A1275E /* PBXContainerItemProxy */;
 		};
+		955AF4B20BFF98A1EA8D9D84 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = C991F4DC8A46868DFBA9EFC8 /* LocalClipiOS */;
+			targetProxy = 32A4D1038699977DC0DA83FE /* PBXContainerItemProxy */;
+		};
 /* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
+		09F17E27E01B9F1FDCDB6DB8 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.localclip.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = LocalClipiOS;
+			};
+			name = Debug;
+		};
 		0BE4D93A9A5A77ACC7D6E78D /* Debug */ = {
 			isa = XCBuildConfiguration;
 			buildSettings = {
@@ -342,6 +443,23 @@
 				PRODUCT_NAME = LocalClipShare;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Release;
+		};
+		B6DFBF6A9523A49E0D5953E4 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.localclip.ios.uitests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = LocalClipiOS;
 			};
 			name = Release;
 		};
@@ -541,6 +659,15 @@
 			buildConfigurations = (
 				0BE4D93A9A5A77ACC7D6E78D /* Debug */,
 				CED3528A5FFA99CF3510DF37 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		765D8C109122EC88A057DA49 /* Build configuration list for PBXNativeTarget "LocalClipiOSUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				09F17E27E01B9F1FDCDB6DB8 /* Debug */,
+				B6DFBF6A9523A49E0D5953E4 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
