@@ -111,6 +111,7 @@ pub extern "system" fn Java_com_localclip_android_NativeBridge_nativeStart(
         app_version: String::new(),
         paused: false,
         dial_all: false,
+        discovery: localclip_core::DiscoveryMode::Builtin,
     };
 
     match runtime().block_on(Node::start(cfg)) {

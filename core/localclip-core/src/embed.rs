@@ -70,6 +70,7 @@ enum EventJson<'a> {
         req_id: u64,
         hash: &'a str,
     },
+    DiscoveryDenied,
 }
 
 /// Encode a [`NodeEvent`] as a JSON string for delivery to a host runtime.
@@ -129,6 +130,7 @@ pub fn event_to_json(evt: &NodeEvent) -> String {
             },
         },
         NodeEvent::LatestReadRequested { req_id, hash } => EventJson::LatestReadRequested { req_id: *req_id, hash },
+        NodeEvent::DiscoveryDenied => EventJson::DiscoveryDenied,
     };
     serde_json::to_string(&json).unwrap_or_default()
 }

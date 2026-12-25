@@ -1,68 +1,14 @@
+//! `mdns-sd` backend (every platform but iOS). Moved unchanged from the
+//! former `discovery.rs`; TXT handling goes through [`super::classify`].
+
 use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 use std::collections::HashMap;
+use std::future::Future;
 use std::net::IpAddr;
-use thiserror::Error;
+use std::pin::Pin;
 use tokio::sync::mpsc;
 
-use crate::crypto::{fingerprint_hex, GroupFingerprint};
-use crate::protocol::PROTOCOL_VERSION;
-
-/// mDNS service type we advertise and browse for.
-pub const SERVICE_TYPE: &str = "_localclip._tcp.local.";
-
-/// Properties keys in our mDNS TXT record.
-const TXT_DEVICE_ID: &str = "did";
-const TXT_DEVICE_NAME: &str = "name";
-const TXT_GROUP_FP: &str = "gfp";
-const TXT_VERSION: &str = "v";
-const TXT_OS: &str = "os";
-
-#[derive(Debug, Error)]
-pub enum DiscoveryError {
-    #[error("mdns: {0}")]
-    Mdns(#[from] mdns_sd::Error),
-}
-
-/// A peer discovered on the local network that belongs to our group.
-///
-/// mDNS reports every interface address the peer advertises (IPv4, IPv6
-/// link-local, ULA, VPN ranges, ...), most of which may not be routable from
-/// us. We carry them all so the dialer can try each until one connects.
-#[derive(Debug, Clone)]
-pub struct DiscoveredPeer {
-    pub device_id: String,
-    pub device_name: String,
-    pub addrs: Vec<IpAddr>,
-    pub port: u16,
-    /// TXT `os` (empty if the peer didn't advertise it).
-    pub platform: String,
-}
-
-/// An event emitted by the discovery loop.
-#[derive(Debug, Clone)]
-pub enum DiscoveryEvent {
-    /// A peer in our group just became visible.
-    Found(DiscoveredPeer),
-    /// A previously-known peer's mDNS record was removed.
-    Lost { device_id: String },
-    /// A device in our group advertises a different protocol version
-    /// (TXT `v` missing counts as 1). It must not be dialed; the UI asks the
-    /// user to update it.
-    Incompatible {
-        device_id: String,
-        device_name: String,
-        version: u32,
-    },
-}
-
-/// Protocol version from a TXT `v` value. Missing means 1 (v1 builds always
-/// advertised it, but be lenient); unparsable means 0 (never compatible).
-pub fn parse_txt_version(v: Option<&str>) -> u32 {
-    match v {
-        None => 1,
-        Some(s) => s.trim().parse().unwrap_or(0),
-    }
-}
+use super::{classify, DiscoveryBackend, DiscoveryError, DiscoveryEvent, LocalIdentity, SERVICE_TYPE};
 
 /// Owns the mDNS daemon, our registration and the browse thread so the node
 /// can stop them deterministically (plan §4.1).
@@ -155,30 +101,18 @@ impl Drop for DiscoveryHandle {
 ///
 /// Keep the returned [`DiscoveryHandle`] for the node's lifetime and call
 /// [`DiscoveryHandle::shutdown`] to stop advertising.
-pub fn start(
-    device_id: &str,
-    device_name: &str,
-    platform: &str,
-    group_fp: &GroupFingerprint,
-    listen_port: u16,
-) -> Result<(DiscoveryHandle, mpsc::UnboundedReceiver<DiscoveryEvent>), DiscoveryError> {
+pub fn start(me: &LocalIdentity) -> Result<(DiscoveryHandle, mpsc::UnboundedReceiver<DiscoveryEvent>), DiscoveryError> {
     let daemon = ServiceDaemon::new()?;
     // Don't leave a half-started daemon thread behind if a later step fails.
     let fail = |daemon: &ServiceDaemon, e: mdns_sd::Error| {
         let _ = daemon.shutdown();
         DiscoveryError::Mdns(e)
     };
-    let our_fp_hex = fingerprint_hex(group_fp);
-
     // Register ourselves.
-    let instance_name = format!("{device_id}");
-    let hostname = format!("{device_id}.local.");
-    let mut props = HashMap::new();
-    props.insert(TXT_DEVICE_ID.to_string(), device_id.to_string());
-    props.insert(TXT_DEVICE_NAME.to_string(), device_name.to_string());
-    props.insert(TXT_GROUP_FP.to_string(), our_fp_hex.clone());
-    props.insert(TXT_VERSION.to_string(), PROTOCOL_VERSION.to_string());
-    props.insert(TXT_OS.to_string(), platform.to_string());
+    let instance_name = me.device_id.clone();
+    let hostname = format!("{}.local.", me.device_id);
+    let props: HashMap<String, String> = me.txt().into_iter().collect();
+    let listen_port = me.listen_port;
 
     let info = ServiceInfo::new(
         SERVICE_TYPE,
@@ -196,67 +130,18 @@ pub fn start(
     // Browse for peers.
     let browser = daemon.browse(SERVICE_TYPE).map_err(|e| fail(&daemon, e))?;
     let (tx, rx) = mpsc::unbounded_channel();
-    let our_device_id = device_id.to_string();
+    let me = me.clone();
 
     let browse_thread = std::thread::spawn(move || {
         while let Ok(evt) = browser.recv() {
             match evt {
                 ServiceEvent::ServiceResolved(info) => {
                     let props = info.get_properties();
-                    let their_fp = props
-                        .iter()
-                        .find(|p| p.key() == TXT_GROUP_FP)
-                        .map(|p| p.val_str().to_string());
-                    let their_did = props
-                        .iter()
-                        .find(|p| p.key() == TXT_DEVICE_ID)
-                        .map(|p| p.val_str().to_string());
-                    let their_name = props
-                        .iter()
-                        .find(|p| p.key() == TXT_DEVICE_NAME)
-                        .map(|p| p.val_str().to_string())
-                        .unwrap_or_else(|| "(unknown)".to_string());
-
-                    let Some(their_fp) = their_fp else { continue };
-                    let Some(their_did) = their_did else { continue };
-
-                    // Skip our own advertisement and other groups.
-                    if their_did == our_device_id {
-                        continue;
-                    }
-                    if their_fp != our_fp_hex {
-                        continue;
-                    }
-
-                    let version = parse_txt_version(
-                        props.iter().find(|p| p.key() == TXT_VERSION).map(|p| p.val_str()),
-                    );
-                    if version != PROTOCOL_VERSION {
-                        let _ = tx.send(DiscoveryEvent::Incompatible {
-                            device_id: their_did,
-                            device_name: their_name,
-                            version,
-                        });
-                        continue;
-                    }
-                    let platform = props
-                        .iter()
-                        .find(|p| p.key() == TXT_OS)
-                        .map(|p| p.val_str().to_string())
-                        .unwrap_or_default();
-
+                    let txt = |k: &str| props.iter().find(|p| p.key() == k).map(|p| p.val_str().to_string());
                     let addrs: Vec<IpAddr> = info.get_addresses().iter().copied().collect();
-                    if addrs.is_empty() {
-                        continue;
+                    if let Some(evt) = classify(&me, &txt, addrs, info.get_port()) {
+                        let _ = tx.send(evt);
                     }
-                    let peer = DiscoveredPeer {
-                        device_id: their_did,
-                        device_name: their_name,
-                        addrs,
-                        port: info.get_port(),
-                        platform,
-                    };
-                    let _ = tx.send(DiscoveryEvent::Found(peer));
                 }
                 ServiceEvent::ServiceRemoved(_ty, full_name) => {
                     // full_name looks like "<instance>._localclip._tcp.local."
@@ -281,18 +166,12 @@ pub fn start(
     ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+impl DiscoveryBackend for DiscoveryHandle {
+    fn verify(&self, device_id: &str) {
+        DiscoveryHandle::verify(self, device_id)
+    }
 
-    #[test]
-    fn txt_version_parsing() {
-        assert_eq!(parse_txt_version(None), 1);
-        assert_eq!(parse_txt_version(Some("1")), 1);
-        assert_eq!(parse_txt_version(Some("2")), 2);
-        assert_eq!(parse_txt_version(Some(" 2 ")), 2);
-        assert_eq!(parse_txt_version(Some("")), 0);
-        assert_eq!(parse_txt_version(Some("two")), 0);
-        assert_eq!(parse_txt_version(Some(&PROTOCOL_VERSION.to_string())), PROTOCOL_VERSION);
+    fn shutdown(self: Box<Self>, deadline: tokio::time::Instant) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> {
+        Box::pin(DiscoveryHandle::shutdown(*self, deadline))
     }
 }

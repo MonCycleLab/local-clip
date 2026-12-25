@@ -249,7 +249,9 @@ Android 的复制时间只有在「描述时间戳 ≤ 现在 + 5 秒」时才�
 
 ### 4.6 iOS 发现后端（M7）
 - `discovery.rs` 抽出 `DiscoveryBackend` trait（注册、浏览、发现和移除事件、停止），现有 `mdns-sd` 实现原样搬进去。
-- 新增 `discovery/dnssd.rs`，只在 `target_os = "ios"` 编译：用系统 `dns_sd` 接口 `DNSServiceRegister`、`DNSServiceBrowse`、`DNSServiceResolve`、`DNSServiceGetAddrInfo`。每个 `DNSServiceRef` 的 socket（`DNSServiceRefSockFD`）由一个后台线程 `poll`，回调转成现有的发现事件（TXT 解析、同组筛选、不兼容判断都复用）。`shutdown()` 时先注销服务，再释放所有 `DNSServiceRef` 并 join 线程，满足 v0.4.0 §4.1 的停机保证。
+  - 实现（T3）：`discovery/mod.rs` 放 trait、TXT 键、`LocalIdentity`（本机身份和 TXT 记录）和所有后端共用的 `classify`（同组、自身记录、版本判断）；`discovery/mdns.rs` 是原来的 `mdns-sd` 实现。`NodeConfig.discovery` 选 `builtin`（默认）或 `external`。
+- 新增 `discovery/dnssd.rs`，iOS 上作为内置后端（macOS 上也编译，只为在 Mac 上跑它的单测；macOS 桌面运行时仍用 `mdns-sd`）：用系统 `dns_sd` 接口 `DNSServiceRegister`、`DNSServiceBrowse`、`DNSServiceResolve`、`DNSServiceGetAddrInfo`。每个 `DNSServiceRef` 的 socket（`DNSServiceRefSockFD`）由一个后台线程 `poll`，回调转成现有的发现事件（TXT 解析、同组筛选、不兼容判断都复用）。`shutdown()` 时先注销服务，再释放所有 `DNSServiceRef` 并 join 线程，满足 v0.4.0 §4.1 的停机保证。
+  - 实现（T3）：回调只记录发生了什么，由纯逻辑的 `Tracker` 决定下一步（解析、取地址、发事件），单测用假的回调序列驱动它。同一实例从多个接口报上来时只解析一次，从所有接口都移除后才报 `Lost`。线程用一根自管道（pipe）通知退出。
 - T0 探针结论（test-record.md）：iOS 模拟器上经 `dns_sd` 注册、浏览、解析、取地址都能拿到宿主机上 `mdns-sd` 广告的 CLI 对端，对端也能看到我们的注册，M7 成立。实现要点：浏览结果会先从回环接口报上来；沿用这个接口号时解析能成功，但 `DNSServiceGetAddrInfo` 一直等不到地址（T0 复现过），所以解析和取地址都用接口号 0（任意接口）。
 - 权限状态分开上报：
   - 回调返回 `kDNSServiceErr_PolicyDenied` → `NodeEvent::DiscoveryDenied`（权限被拒）。
@@ -259,6 +261,8 @@ Android 的复制时间只有在「描述时间戳 ≤ 现在 + 5 秒」时才�
 - 只用 `dns_sd` 的公开接口；`NSBonjourServices` 声明 `_localclip._tcp`，`NSLocalNetworkUsageDescription` 写用途说明。macOS 桌面继续用 `mdns-sd`。
 - **退路（T3 里一并做好，可直接切换，M16）**：真机测试发现 `dns_sd` 后端有问题时，改为 Swift 侧用 `NWBrowser` 发现、`NWListener` 或 `NetService` 广告，再通过正式的 FFI 入口把发现和移除事件（device_id、TXT、地址）交给核心的同一套发现处理（同组筛选、版本提示、生命周期都不变）。v0.4.0 的 `add_static_peer` 是只在测试构建里存在的直连钩子，**不能**当这条退路用。
   - 为了能直接切换，T3 同时交付：FFI 入口 `lc_node_external_peer_found(LcNode*, const char *json)` / `lc_node_external_peer_lost(LcNode*, const char *device_id)` 和 `NodeConfig.discovery = "builtin" | "external"`；iOS 侧把 `NWBrowser` 封装成一个类，默认不启用，由一个编译期开关决定用哪个后端。两条路径都要过同一组发现单测（用假的发现事件驱动）。
+  - 实现（T3）：核心入口是 `Node::external_peer_found(ExternalPeer)` / `external_peer_lost(device_id)`，外部结果和 `dns_sd` 的结果走同一个 `classify` 和同一条拨号路径；`external_peer_lost` 和 `mdns-sd` 的移除一样只清版本提示，在线与否仍以心跳为准。`Node::advertisement()` 给出宿主要广告的实例名、服务类型、端口和 TXT（新增）。对应的 C 函数和 `discovery` 配置字段随 T4 的 `lc_node_start_v2` 一起加（§4.7）。
+  - Swift 侧是 `LocalClipKit/ExternalDiscovery.swift`，只在编译条件 `LOCALCLIP_EXTERNAL_DISCOVERY` 打开时编译：`NWBrowser` 浏览并取 TXT，`NetService` 解析地址、广告本机服务；权限被拒由它自己回调 `onDenied`（核心不知道外部发现的权限状态）。
 
 ### 4.7 FFI 和 JNI（M13）
 C 头文件只新增，不改已有函数：

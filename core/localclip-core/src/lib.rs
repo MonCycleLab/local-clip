@@ -11,5 +11,6 @@ pub mod sync;
 pub mod transport;
 
 pub use latest::{AppliedMeta, FetchResult, LatestCandidate, PullResult, SendReport};
+pub use discovery::{Advertisement, DiscoveryMode, ExternalPeer};
 pub use node::{Node, NodeConfig, NodeEvent, PeerInfo};
 pub use protocol::{ClipPayload, DeviceId, Message};

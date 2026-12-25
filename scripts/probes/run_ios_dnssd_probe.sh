@@ -6,6 +6,8 @@
 #   run_ios_dnssd_probe.sh host          # probe runs as a macOS process
 #   run_ios_dnssd_probe.sh sim <UDID>    # probe runs inside a booted iOS
 #                                        # simulator (xcrun simctl spawn)
+#   run_ios_dnssd_probe.sh core <UDID>   # T3: same, but the probe uses the
+#                                        # core's built-in dns_sd backend
 #
 # Needs the aarch64-apple-ios-sim Rust target for `sim`. Boot and shut down
 # the simulator yourself; this script never opens Simulator.app. Prints the
@@ -31,11 +33,13 @@ CLI="$ROOT/core/target/release/localclip"
 
 CODE="$("$CLI" gen-code)"
 PEER_ID="host-cli-$RANDOM$RANDOM"
-if [ "$MODE" = "sim" ]; then
-  [ -n "$UDID" ] || { echo "usage: $0 sim <UDID>" >&2; exit 2; }
+if [ "$MODE" = "sim" ] || [ "$MODE" = "core" ]; then
+  [ -n "$UDID" ] || { echo "usage: $0 sim|core <UDID>" >&2; exit 2; }
   (cd "$ROOT/scripts/probes/ios-dnssd" && cargo build --release -q --target aarch64-apple-ios-sim)
   PROBE="$CARGO_TARGET_DIR/aarch64-apple-ios-sim/release/localclip-probe-dnssd"
-  RUN=(xcrun simctl spawn "$UDID" "$PROBE" "$CODE" "$PEER_ID" 25)
+  FLAG=()
+  [ "$MODE" = "core" ] && FLAG=(--core)
+  RUN=(xcrun simctl spawn "$UDID" "$PROBE" ${FLAG[@]+"${FLAG[@]}"} "$CODE" "$PEER_ID" 25)
 else
   (cd "$ROOT/scripts/probes/ios-dnssd" && cargo build --release -q)
   PROBE="$CARGO_TARGET_DIR/release/localclip-probe-dnssd"

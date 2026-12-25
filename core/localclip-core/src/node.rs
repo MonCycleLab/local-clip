@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, warn};
 
 use crate::crypto::{self, GroupFingerprint, Psk};
-use crate::discovery::{self, DiscoveryEvent, DiscoveryHandle};
+use crate::discovery::{
+    self, Advertisement, DiscoveryBackend, DiscoveryEvent, DiscoveryMode, ExternalPeer, LocalIdentity,
+};
 use crate::latest::{
     self, AppliedMeta, FetchMode, FetchResult, LatestCandidate, LatestEntry, PullResult, SendReport,
     HOST_READ_TIMEOUT, SEND_REPORT_WAIT,
@@ -78,6 +80,9 @@ pub struct NodeConfig {
     /// Dial every discovered same-group peer, whatever the device-id order
     /// (phones, v0.5.0 plan §4.3 / M12). Desktops leave it off.
     pub dial_all: bool,
+    /// Built-in discovery (`dns_sd` on iOS, `mdns-sd` elsewhere) or results
+    /// handed in by the host (plan §4.6 fallback).
+    pub discovery: DiscoveryMode,
     /// Unit tests only: skip mDNS. Many daemons on one machine flood each
     /// other and make timing-based tests flaky; fake-peer tests don't need it.
     #[cfg(test)]
@@ -142,6 +147,9 @@ pub enum NodeEvent {
         /// but don't store it, list it, log it or pass it on.
         sensitive: bool,
     },
+    /// The system refused discovery (iOS local network permission denied,
+    /// plan §4.6). Peers can't be found until the user allows it.
+    DiscoveryDenied,
     /// A peer fetches the current clip, which is over the in-memory limit
     /// (plan §3.3 / §4.1): read the clipboard, check it still is the clip
     /// with this normalized hash, then call [`Node::answer_latest_read`]
@@ -311,7 +319,12 @@ struct Inner {
     /// Every background task. `None` once shutdown has taken it.
     tasks: std::sync::Mutex<Option<JoinSet<()>>>,
     /// mDNS daemon, registration and browse thread. `None` after shutdown.
-    discovery: std::sync::Mutex<Option<DiscoveryHandle>>,
+    discovery: std::sync::Mutex<Option<Box<dyn DiscoveryBackend>>>,
+    /// Who we are on the network (filtering, our TXT record).
+    identity: LocalIdentity,
+    /// [`DiscoveryMode::External`] only: feeds host results into the
+    /// discovery loop.
+    external_tx: Option<mpsc::UnboundedSender<DiscoveryEvent>>,
     /// Event channel to the embedder; dropped (closing the channel) at the
     /// end of shutdown so no event of this node arrives afterwards.
     events_tx: std::sync::Mutex<Option<mpsc::UnboundedSender<NodeEvent>>>,
@@ -344,8 +357,8 @@ impl Node {
         let actual_port = listener.local_addr()?.port();
         let platform = cfg.platform.clone().unwrap_or_else(|| default_platform().to_string());
 
-        // Start mDNS before spawning anything, so a failure here leaves no
-        // half-started tasks (the listener is simply dropped).
+        // Start discovery before spawning anything, so a failure here leaves
+        // no half-started tasks (the listener is simply dropped).
         #[allow(unused_mut)]
         let mut use_mdns = true;
         #[cfg(test)]
@@ -356,17 +369,19 @@ impl Node {
         {
             use_mdns &= !TEST_NO_MDNS.load(Ordering::SeqCst);
         }
-        let (discovery_handle, mut discovery_rx) = if use_mdns {
-            let (h, rx) = discovery::start(
-                &cfg.device_id,
-                &cfg.device_name,
-                &platform,
-                &group_fp,
-                actual_port,
-            )?;
-            (Some(h), rx)
-        } else {
-            (None, mpsc::unbounded_channel().1)
+        let identity = LocalIdentity::new(&cfg.device_id, &cfg.device_name, &platform, &group_fp, actual_port);
+        let mut external_tx = None;
+        let (discovery_handle, mut discovery_rx) = match cfg.discovery {
+            DiscoveryMode::Builtin if use_mdns => {
+                let (h, rx) = discovery::start_builtin(identity.clone())?;
+                (Some(h), rx)
+            }
+            DiscoveryMode::Builtin => (None, mpsc::unbounded_channel().1),
+            DiscoveryMode::External => {
+                let (tx, rx) = mpsc::unbounded_channel();
+                external_tx = Some(tx);
+                (Some(Box::new(discovery::ExternalBackend) as Box<dyn DiscoveryBackend>), rx)
+            }
         };
 
         let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -409,6 +424,8 @@ impl Node {
             cancel: CancellationToken::new(),
             tasks: std::sync::Mutex::new(Some(JoinSet::new())),
             discovery: std::sync::Mutex::new(discovery_handle),
+            identity,
+            external_tx,
             events_tx: std::sync::Mutex::new(Some(events_tx)),
             shut_down: AtomicBool::new(false),
             #[cfg(feature = "test-support")]
@@ -484,6 +501,10 @@ impl Node {
                             debug!(%device_id, "discovery: mdns service removed (ignored; heartbeat is authoritative)");
                             // The upgrade notice, however, follows the record.
                             node.clear_incompatible(&device_id).await;
+                        }
+                        DiscoveryEvent::Denied => {
+                            warn!("discovery: denied by the system (local network permission)");
+                            node.emit(NodeEvent::DiscoveryDenied);
                         }
                         DiscoveryEvent::Incompatible { device_id, device_name, version } => {
                             debug!(%device_id, version, "discovery: incompatible protocol version; not dialing");
@@ -662,6 +683,35 @@ impl Node {
     /// its current clip changed meanwhile.
     pub async fn fetch_latest(&self, from: &str, source: &str, source_seq: u64, timeout: Duration) -> FetchResult {
         self.inner.fetch_latest(from, source, source_seq, timeout).await
+    }
+
+    /// [`DiscoveryMode::External`]: the host found a `_localclip._tcp`
+    /// service. It goes through the same filtering (own record, group,
+    /// version) and handling as built-in discovery. Ignored in built-in mode.
+    pub fn external_peer_found(&self, peer: ExternalPeer) {
+        let Some(tx) = &self.inner.external_tx else { return };
+        let txt = |k: &str| peer.txt.get(k).cloned();
+        if let Some(evt) = discovery::classify(&self.inner.identity, &txt, peer.addrs.clone(), peer.port) {
+            let _ = tx.send(evt);
+        }
+    }
+
+    /// [`DiscoveryMode::External`]: the host lost the service of `device_id`.
+    pub fn external_peer_lost(&self, device_id: &str) {
+        if let Some(tx) = &self.inner.external_tx {
+            let _ = tx.send(DiscoveryEvent::Lost { device_id: device_id.to_string() });
+        }
+    }
+
+    /// What a host-side advertiser registers in [`DiscoveryMode::External`].
+    pub fn advertisement(&self) -> Advertisement {
+        let me = &self.inner.identity;
+        Advertisement {
+            instance_name: me.device_id.clone(),
+            service_type: discovery::SERVICE_TYPE_DNSSD.to_string(),
+            port: me.listen_port,
+            txt: me.txt(),
+        }
     }
 
     /// Pause / resume syncing (plan §4.2). While paused the node stays online
@@ -1708,6 +1758,7 @@ mod tests {
             app_version: "test".into(),
             paused: false,
             dial_all: false,
+            discovery: DiscoveryMode::Builtin,
             test_no_mdns: true,
         }
     }
@@ -2727,6 +2778,76 @@ mod tests {
             let accepted = tokio::time::timeout(Duration::from_millis(800), listener.accept()).await.is_ok();
             assert_eq!(accepted, dial_all, "dial_all={dial_all}");
             node.shutdown().await.unwrap();
+        }
+    }
+
+    /// External discovery (plan §4.6 fallback): host-reported records go
+    /// through the same classify + dial path as built-in discovery; built-in
+    /// nodes ignore them.
+    #[tokio::test]
+    async fn external_discovery_filters_and_dials() {
+        let code = "731904";
+        let (b, _eb) = Node::start(NodeConfig { device_id: "ext-b".into(), ..test_cfg(code) }).await.unwrap();
+        let (a, mut ea) = Node::start(NodeConfig {
+            device_id: "ext-a".into(),
+            discovery: DiscoveryMode::External,
+            dial_all: true,
+            ..test_cfg(code)
+        })
+        .await
+        .unwrap();
+        let ad = b.advertisement();
+        assert_eq!((ad.instance_name.as_str(), ad.service_type.as_str(), ad.port), ("ext-b", "_localclip._tcp", b.listen_port()));
+        let txt = |edit: &dyn Fn(&mut HashMap<String, String>)| {
+            let mut t: HashMap<String, String> = ad.txt.iter().cloned().collect();
+            edit(&mut t);
+            t
+        };
+        let lo: Vec<std::net::IpAddr> = vec!["127.0.0.1".parse().unwrap()];
+        let peer = |t| ExternalPeer { txt: t, addrs: lo.clone(), port: ad.port };
+
+        // Another group, and our own record: ignored.
+        a.external_peer_found(peer(txt(&|t| {
+            t.insert("gfp".into(), "ffffffffffffffff".into());
+        })));
+        a.external_peer_found(peer(a.advertisement().txt.into_iter().collect()));
+        // Another version: reported, not dialed.
+        a.external_peer_found(peer(txt(&|t| {
+            t.insert("v".into(), "1".into());
+        })));
+        match tokio::time::timeout(Duration::from_secs(5), ea.recv()).await {
+            Ok(Some(NodeEvent::PeerIncompatible { device_id, version, .. })) => {
+                assert_eq!((device_id.as_deref(), version), (Some("ext-b"), 1))
+            }
+            other => panic!("expected PeerIncompatible, got {other:?}"),
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(a.peers().await.is_empty());
+
+        // The right record: online. (Lost is ignored like mdns Lost; it
+        // clears the upgrade notice.)
+        a.external_peer_found(peer(txt(&|_| {})));
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            match tokio::time::timeout_at(deadline, ea.recv()).await {
+                Ok(Some(NodeEvent::PeerOnline(p))) => {
+                    assert_eq!(p.device_id, "ext-b");
+                    break;
+                }
+                Ok(Some(_)) => continue,
+                other => panic!("expected PeerOnline, got {other:?}"),
+            }
+        }
+        a.external_peer_lost("ext-b");
+
+        // A built-in node ignores host records.
+        let (c, _ec) = Node::start(NodeConfig { device_id: "ext-c".into(), dial_all: true, ..test_cfg(code) }).await.unwrap();
+        c.external_peer_found(peer(txt(&|_| {})));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(c.peers().await.is_empty());
+
+        for n in [a, b, c] {
+            n.shutdown().await.unwrap();
         }
     }
 }

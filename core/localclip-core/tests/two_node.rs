@@ -43,6 +43,7 @@ async fn two_nodes_propagate_a_text_clip() {
         app_version: "test".into(),
         paused: false,
         dial_all: false,
+        discovery: localclip_core::DiscoveryMode::Builtin,
     })
     .await
     .expect("start A");
@@ -57,6 +58,7 @@ async fn two_nodes_propagate_a_text_clip() {
         app_version: "test".into(),
         paused: false,
         dial_all: false,
+        discovery: localclip_core::DiscoveryMode::Builtin,
     })
     .await
     .expect("start B");

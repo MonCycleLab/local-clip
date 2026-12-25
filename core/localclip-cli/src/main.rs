@@ -120,6 +120,7 @@ async fn serve(
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         paused,
         dial_all: false,
+        discovery: localclip_core::DiscoveryMode::Builtin,
     };
     #[cfg(feature = "test-support")]
     if !peers.is_empty() {
@@ -160,6 +161,9 @@ async fn serve(
                     println!("[peer incompatible gone] {}", device_id);
                 }
                 NodeEvent::LatestReadRequested { .. } => {}
+                NodeEvent::DiscoveryDenied => {
+                    println!("[discovery denied] local network permission refused");
+                }
                 NodeEvent::ClipReceived { from_name, payload, sensitive, .. } => match payload {
                     ClipPayload::Text { text } if sensitive => {
                         println!("[sensitive clip from {}] {}", from_name, text);

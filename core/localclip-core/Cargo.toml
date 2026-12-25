@@ -22,6 +22,10 @@ hex = { workspace = true }
 bytes = { workspace = true }
 base64 = { workspace = true }
 
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+# dns_sd backend: poll(2), pipe(2), sockaddr layouts.
+libc = "0.2"
+
 [features]
 # Test builds only: `Node::add_static_peer` dials loopback peers without mDNS
 # (CI runners without multicast, plan §9 TC). Never enabled by release builds;

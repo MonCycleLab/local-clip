@@ -7,7 +7,11 @@
 //! Prints `PROBE <step> <result>` lines only. Never prints addresses, host
 //! names, the group code or the group fingerprint.
 //!
-//! Usage: localclip-probe-dnssd <group-code> <peer-device-id> [timeout-seconds]
+//! With `--core` (T3) the probe skips its own dns_sd code and starts the node
+//! with built-in discovery instead: built for iOS that is the core's `dns_sd`
+//! backend, which must find, dial and sync with the peer on its own.
+//!
+//! Usage: localclip-probe-dnssd [--core] <group-code> <peer-device-id> [timeout-seconds]
 //! Exit code 0 = every step passed.
 
 use std::collections::HashMap;
@@ -191,7 +195,8 @@ fn err_name(e: DNSServiceErrorType) -> String {
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let core_mode = std::env::args().any(|a| a == "--core");
+    let args: Vec<String> = std::env::args().filter(|a| a != "--core").collect();
     let code = args.get(1).cloned().unwrap_or_default();
     let peer_id = args.get(2).cloned().unwrap_or_default();
     let timeout = Duration::from_secs(args.get(3).and_then(|t| t.parse().ok()).unwrap_or(20));
@@ -206,7 +211,9 @@ fn main() {
     let device_id = format!("ios-probe-{}", std::process::id());
 
     let rt = tokio::runtime::Runtime::new().expect("runtime");
-    localclip_core::node::test_support_disable_mdns();
+    if !core_mode {
+        localclip_core::node::test_support_disable_mdns();
+    }
     let (node, mut events) = rt
         .block_on(Node::start(NodeConfig {
             device_id: device_id.clone(),
@@ -218,10 +225,12 @@ fn main() {
             app_version: "0.5.0-probe".into(),
             paused: false,
             dial_all: false,
+            discovery: localclip_core::DiscoveryMode::Builtin,
         }))
         .expect("node start");
-    probe("node_start", "ok");
+    probe("node_start", if core_mode { "ok builtin-discovery" } else { "ok" });
 
+    let refs = if core_mode { Vec::new() } else {
     let (tx, rx) = mpsc::channel();
     let context = Box::into_raw(Box::new(Ctx { tx })) as *mut c_void;
     let regtype = CString::new("_localclip._tcp").unwrap();
@@ -320,6 +329,8 @@ fn main() {
         let _rt = rt.enter(); // add_static_peer spawns the dial task
         node.add_static_peer(addr);
     }
+    refs
+    };
     let ok = rt.block_on(async {
         let left = deadline.saturating_duration_since(Instant::now());
         tokio::time::timeout(left, async {

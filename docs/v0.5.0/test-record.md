@@ -166,3 +166,22 @@ PROBE reader_decoded ok 64x48
 | `cd core && cargo test -p localclip-core --lib sync` | 3 passed：表格 38 个用例；穷举组合检查性质（超过一万种组合）；JSON 形状 |
 | `cd core && cargo test --workspace` | 63 passed |
 | 变异检查：去掉入组标记判断、去掉敏感跳过 | 两次都有测试失败（表格和穷举都报），恢复后全部通过 |
+
+## T3 核心：发现后端抽象、iOS `dns_sd` 后端、外部发现退路
+
+- `discovery.rs` 拆成 `discovery/mod.rs`（trait、TXT、共用的 `classify`）、`discovery/mdns.rs`（原实现）和 `discovery/dnssd.rs`（iOS 内置后端，macOS 上也编译以便跑单测）。细节见 plan §4.6。
+- 外部发现：`NodeConfig.discovery = external` 时核心不跑发现，宿主经 `Node::external_peer_found` / `external_peer_lost` 交结果；Swift 侧 `ExternalDiscovery.swift` 默认不编译（`LOCALCLIP_EXTERNAL_DISCOVERY`）。C 入口随 T4 一起加。
+- 新事件 `NodeEvent::DiscoveryDenied`（`kDNSServiceErr_PolicyDenied`），事件 JSON 为 `{"type":"discovery_denied"}`；CLI 打印，桌面忽略。
+
+| 命令 | 结果 |
+|---|---|
+| `cd core && cargo test --workspace` | 71 passed（新增：`classify` 表格、TXT 往返、`dns_sd` 跟踪器三组假回调序列、TXT 字节往返、两个 `dns_sd` 后端经本机 mDNSResponder 互相发现并在停机后报 `Lost`、外部发现的筛选和拨号） |
+| `cd core && cargo test --test two_node -- --ignored` | 1 passed |
+| `cd desktop/src-tauri && cargo test` | 57 passed, 6 ignored |
+| `cargo build --target aarch64-apple-ios-sim -p localclip-ffi`、`--target aarch64-apple-ios` | 都通过 |
+| `swiftc -typecheck -D LOCALCLIP_EXTERNAL_DISCOVERY`（iOS 17 模拟器、macOS 13） | 都通过 |
+| `scripts/smoke_two_processes.sh`、`smoke_reconnect_kick.sh`、`smoke_latest.sh` | 都 PASS |
+| `scripts/probes/run_ios_dnssd_probe.sh core <UDID>`（新建的 iOS 27.3 模拟器；探针用核心的内置发现，即 `dns_sd` 后端，对端是宿主机上 `mdns-sd` 的 CLI） | 连跑 3 次都 PASS：自己发现并连上、双向各同步一条文本，CLI 也看到了探针的注册 |
+| `scripts/probes/run_ios_dnssd_probe.sh sim <UDID>`（T0 原模式回归） | PASS |
+
+模拟器用完已关闭并删除。真机上的本地网络权限弹窗、拒绝后的 `DiscoveryDenied`、切到外部发现，仍在 manual-test-checklist 里统一验证。

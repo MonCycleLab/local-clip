@@ -283,6 +283,7 @@ dependencies = [
  "chacha20poly1305",
  "hex",
  "hkdf",
+ "libc",
  "mdns-sd",
  "rand",
  "serde",

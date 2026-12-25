@@ -87,6 +87,7 @@ pub extern "C" fn lc_node_start(
             app_version: String::new(),
             paused: false,
             dial_all: false,
+            discovery: localclip_core::DiscoveryMode::Builtin,
         };
 
         let (node, events) = runtime().block_on(Node::start(cfg))?;
