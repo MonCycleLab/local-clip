@@ -8,7 +8,6 @@ import androidx.core.content.FileProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
@@ -29,9 +28,11 @@ class WriteClipTest {
         instr.runOnMainSync {
             val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
             cm.setPrimaryClip(clip)
-            val ts = cm.primaryClipDescription?.timestamp ?: 0L
-            assertTrue("description timestamp missing", ts > 0)
             println("PROBE writer_set_clip ok mime=${clip.description.getMimeType(0)} bytes=${file.length()}")
+            // Recorded, not asserted: this process has no focused window, and
+            // Android 10+ may hide even the description from it.
+            val desc = cm.primaryClipDescription
+            println("PROBE writer_description_without_focus ${if (desc == null) "null" else "visible"}")
         }
     }
 }
