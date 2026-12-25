@@ -65,6 +65,42 @@
 ### R10. 中文 / Emoji 文本在某些系统剪贴板格式上丢失
 **缓解**：UTF-8 纯文本路径已验过；富文本（RTF/HTML）暂不支持
 
+## v0.4.0 桌面端（Tauri，macOS + Windows）新增风险
+
+### R11. macOS 剪贴板权限以后收紧
+**影响**：macOS 15.4+ 有 `NSPasteboard.accessBehavior`。T0 实测 27.3 上新装的 App 默认 `alwaysAllow`，所以 `ask` / `alwaysDeny` 下真实的弹框、撤权、恢复流程从没在真系统上走过，苹果收紧后可能和状态机的假设不符
+**缓解**：权限状态机（`desktop/src-tauri/src/perm.rs`）按查到的值走、不假设结果；连续 2 次读后仍是 `default` 就停止后台读，防止反复弹框；四种值和切换都有单测；系统大版本更新后复测
+
+### R12. WebView 空闲内存
+**影响**：WKWebView / WebView2 的常驻子进程单独就可能超过 80 MB 预算（N2.3 口径含 WebView）
+**缓解**：面板按需建窗、收起 60 s 后销毁，空闲时只剩 Rust 进程。T0 在 Mac 上测得空闲约 49.5 MB；修掉 macOS 剪贴板调用的 autorelease 泄漏后，收大图后的空闲值和 Windows 的 WebView2 数字在真机上测（手动测试清单）
+
+### R13. 钥匙串访问和签名绑定（macOS）
+**影响**：添加码在钥匙串里，钥匙串条目的访问权限绑定 App 的代码签名。换签名证书（或从 ad-hoc 换成正式签名）后，新包读旧条目会弹系统授权框，用户拒绝就读不到添加码
+**缓解**：开发和验收都用同一张 Apple Development 证书；公开发布换 Developer ID 时要处理一次迁移提示
+
+### R14. VPN / 虚拟网卡下的网络判断
+**影响**：桌面宿主按网卡类型、地址和虚拟网卡关键字判断"可用 LAN"（macOS 的链路状态不可靠，不能用）。只有 VPN 时显示 No network 是对的；但全隧道 VPN 开着时 Wi‑Fi 网卡仍在，判为可用，局域网设备却可能连不上；关键字漏掉某种虚拟网卡也会误判
+**缓解**：关键字列表放在常量里，单测覆盖 T0 记录的真实接口数据；关 Wi‑Fi、插拔网线、开 VPN 在真机上测（手动测试清单）；判断错了也只影响状态显示和重启时机，不影响安全
+
+### R15. 只有 IPv6 的局域网
+**影响**：核心只监听 IPv4。纯 IPv6 局域网里能看到 "Waiting for devices"，但始终连不上
+**缓解**：已知限制，家庭和办公室局域网几乎都有 IPv4；双栈监听以后单独评估
+
+### R16. 局域网内可离线穷举组码；`gfp` 不能离开局域网
+**影响**：PSK 和 `gfp` 都是用公开算法从 6 位码算出来的，组码只有 10^6 种。同一局域网里任何人拿到 mDNS 广播里的 `gfp`，不用连接、1 秒内就能穷举出组码；抓到一次握手（两个公开 nonce 加第一帧密文）也一样
+**缓解 / 约束**：
+- 符合"友好的小型 LAN"威胁模型，v0.4.0 不改协议
+- **`gfp` 只能出现在局域网广播里，不能离开局域网**：不写日志（日志会被贴进公开 issue）、不写配置文件（`state.json` 只存随机 `group_id`）、不进崩溃报告
+- 真要堵住，得把握手换成 PAKE（CPace / SPAKE2）。单纯换 Noise 不够：Noise 的 PSK 模式同样能离线验证 10^6 个候选码。公开发布前和 Phase 5 的 Noise 升级一起评估
+
+### R17. 发布包的签名和架构
+**影响**：
+- Mac dmg 是 Apple Development 签名、未公证、仅 arm64：别的 Mac 上 Gatekeeper 会拦，Intel Mac 装不上
+- Windows MSI 未签名：SmartScreen 会拦
+- MSI 的防火墙规则带 Edge traversal = Yes（WiX 3 默认、关不掉；规则只在 Private 下生效）
+**缓解**：v0.4.0 只面向自己的设备，手动放行。公开发布前：Mac 换 Developer ID 签名 + 公证 + universal（arm64 + x86_64）；Windows 签名；Edge traversal 随 WiX 4 或改用 `netsh` 规则时关掉
+
 ## 已主动放弃的功能
 
 | 功能 | 原因 |

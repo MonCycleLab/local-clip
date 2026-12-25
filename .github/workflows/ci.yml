@@ -1,0 +1,326 @@
+# v0.4.0 CI (docs/v0.4.0/plan.md §9 TC).
+# - core: Rust core unit tests, the two-node mDNS e2e and the CLI smoke
+#   scripts on both runners.
+# - desktop: svelte-check, vitest, desktop Rust tests, package (MSI / .app + dmg),
+#   launch check, MSI install smoke with firewall rules (Windows).
+name: ci
+
+on:
+  push:
+    branches: ["0.4.0"]
+  pull_request:
+    branches: ["main"]
+
+jobs:
+  # The repository is public: no personal paths (home directories, mounted
+  # volumes) in any tracked text file. The bracket keeps this file from
+  # matching itself.
+  no-personal-paths:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No personal paths in tracked files
+        run: |
+          if git grep -nIiE '/User[s]/|[a-z]:\\User[s]\\|/Volume[s]/' -- .; then
+            echo "::error::personal path in a tracked file (see above)"; exit 1
+          fi
+      - name: No private IPv4 addresses in tracked files
+        # Docs and tests use the documentation ranges (192.0.2.0/24,
+        # 198.51.100.0/24, 203.0.113.0/24). The lookarounds keep version
+        # numbers such as 1.10.0.0.1 or 10.0.0.1.2 from matching. Add a
+        # test file to the exclusions only if it really needs one.
+        run: |
+          o='(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+          ip="(?:10\\.$o|172\\.(?:1[6-9]|2[0-9]|3[01])|192\\.168|100\\.(?:6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])|198\\.1[89])\\.$o\\.$o"
+          if git grep -nIP "(?<![\\w.])$ip(?!\\.?[0-9])(?![\\w])" -- . \
+               ':!*.lock' ':!**/package-lock.json'; then
+            echo "::error::private IPv4 address in a tracked file (see above)"; exit 1
+          fi
+
+  core:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: core
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: core
+
+      - name: Build workspace (core, cli, ffi, jni)
+        run: cargo build --workspace --all-targets
+
+      - name: Unit tests
+        run: cargo test --workspace
+
+      # Release builds must not contain the test-only loopback hooks
+      # (`test-support`: Node::add_static_peer, CLI --peer).
+      - name: Release builds exclude test-support
+        run: |
+          for p in localclip-cli localclip-ffi localclip-jni; do
+            if cargo tree --prefix none -e features -i localclip-core -p "$p" \
+                | grep -F 'localclip-core feature "test-support"'; then
+              echo "$p pulls in test-support"; exit 1
+            fi
+          done
+          cargo build --release -p localclip-cli
+          if ./target/release/localclip serve --help | grep -F -- '--peer'; then
+            echo "release CLI exposes --peer"; exit 1
+          fi
+
+      # The steps below need two nodes on one runner to find each other. On
+      # windows-latest they use real mDNS. On macos-latest multicast discovery
+      # doesn't work (runs 51477664372 / 51480964390 / 51484086279), so there
+      # they use loopback: a `test-support` build whose nodes skip mDNS and
+      # dial 127.0.0.1 (plan §9 TC). mDNS discovery and the discovery-phase
+      # old-version notice are covered by Windows and by real machines.
+      - name: Loopback mode on macOS
+        if: matrix.os == 'macos-latest'
+        run: |
+          echo "LOCALCLIP_TEST_LOOPBACK=1" >> "$GITHUB_ENV"
+          echo "LOCALCLIP_SMOKE_LOOPBACK=1" >> "$GITHUB_ENV"
+          echo "TWO_NODE_FEATURES=--features localclip-core/test-support" >> "$GITHUB_ENV"
+          CARGO_TARGET_DIR=target/test-support cargo build --release -p localclip-cli --features test-support
+
+      # 20 runs in a row: the duplicate-connection race (plan D36) showed up
+      # only now and then; the test fails on any offline right after online.
+      - name: two_node e2e (20 runs)
+        run: |
+          cargo test --test two_node ${TWO_NODE_FEATURES:-} --no-run
+          for i in $(seq 1 20); do
+            echo "=== two_node run $i/20"
+            cargo test --test two_node ${TWO_NODE_FEATURES:-} -- --ignored --nocapture
+          done
+
+      - name: Smoke — two processes
+        run: ../scripts/smoke_two_processes.sh
+
+      - name: Smoke — reconnect + kick
+        run: ../scripts/smoke_reconnect_kick.sh
+
+      # v1 CLI from ca7e24e, built by the script itself on a cache miss.
+      - name: Cache v1 CLI
+        uses: actions/cache@v4
+        with:
+          path: |
+            core/target/v1-cli/target/release/localclip
+            core/target/v1-cli/target/release/localclip.exe
+          key: v1-cli-ca7e24e-${{ runner.os }}
+
+      - name: Smoke — v1 incompatible
+        run: ../scripts/smoke_v1_incompatible.sh
+
+  # T13 / D37: record what macOS 15 and 26 report for accessBehavior and
+  # how long one text read takes. Read-only, data only: never fails the run
+  # over the values; no usable clipboard is recorded as SKIPPED.
+  clipboard-probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: true
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop/src-tauri
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+      - name: Build tests
+        run: cargo test --lib --no-run
+      # A read the system holds for a dialog nobody answers would hang:
+      # PROBE read_start shows it got that far, the timeout ends it.
+      - name: accessBehavior and read time (data only)
+        timeout-minutes: 3
+        run: |
+          set +e
+          cargo test --lib -- --ignored access_probe --nocapture 2>&1 | tee probe.log
+          grep '^PROBE' probe.log || echo "PROBE no output (see log)"
+          { echo "### Clipboard probe on ${{ matrix.os }}"; grep '^PROBE' probe.log | sed 's/^/    /'; } >> "$GITHUB_STEP_SUMMARY"
+          exit 0
+
+  desktop:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: desktop/package-lock.json
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop/src-tauri
+
+      - name: Toolchain versions
+        run: rustc --version && cargo --version && node --version
+
+      - name: Frontend deps + svelte-check + vitest
+        run: |
+          npm ci
+          npm run check
+          npm test
+
+      - name: Desktop Rust tests
+        working-directory: desktop/src-tauri
+        run: cargo test
+
+      # §6.1 / D27: real-clipboard round trip (normalized hash survives it)
+      # and "B writes a received image and doesn't send it back". Best effort
+      # only in one sense: a runner without a usable clipboard (the tests
+      # panic with CLIPBOARD_UNAVAILABLE) is reported as SKIPPED with the
+      # reason, and the item goes to the manual test checklist. Any other
+      # failure (a hash mismatch, a rebroadcast) fails the job.
+      - name: Clipboard round trip (best effort)
+        working-directory: desktop/src-tauri
+        run: |
+          set +e
+          cargo test -- --ignored clipboard_ --test-threads=1 2>&1 | tee clip-test.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -eq 0 ]; then
+            echo "clipboard tests PASSED"
+          elif grep -q CLIPBOARD_UNAVAILABLE clip-test.log; then
+            reason=$(grep -o 'CLIPBOARD_UNAVAILABLE: .*' clip-test.log | head -1)
+            echo "::warning title=Clipboard tests SKIPPED::no usable clipboard on this runner ($reason); not a pass, check on a real machine (manual test checklist)"
+            echo "### Clipboard tests SKIPPED on $RUNNER_OS: $reason" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "clipboard tests FAILED"; exit "$rc"
+          fi
+
+      # Unsigned: MSI on Windows (D23), .app + dmg on macOS (only to prove it
+      # packages; the signed dmg is built locally, D28).
+      - name: Package
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            npx tauri build --bundles msi
+          else
+            npx tauri build --bundles app,dmg
+          fi
+
+      # Debug-only hooks must not be in release builds.
+      - name: Release build excludes debug hooks
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe=src-tauri/target/release/localclip-desktop.exe
+          else
+            exe=src-tauri/target/release/bundle/macos/LocalClip.app/Contents/MacOS/localclip-desktop
+          fi
+          # LOCALCLIP_DEBUG_ covers CREATE_GROUP, JOIN_CODE and STDIN; the
+          # fake accessBehavior has its own env var and debug command.
+          for hook in LOCALCLIP_DEBUG_CREATE_GROUP LOCALCLIP_DEBUG_JOIN_CODE \
+                      LOCALCLIP_DEBUG_STDIN LOCALCLIP_DEBUG_ \
+                      LOCALCLIP_FAKE_ACCESS_BEHAVIOR LOCALCLIP_FAKE_READ_DELAY_MS \
+                      debug_set_access_behavior; do
+            if grep -a -q "$hook" "$exe"; then
+              echo "release binary contains debug hook: $hook"; exit 1
+            fi
+            echo "absent: $hook"
+          done
+
+      # Starts, stays up 10 s; a second launch hands over to the running
+      # instance (single-instance plugin) and exits; then stop it.
+      - name: Launch check
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe=src-tauri/target/release/localclip-desktop.exe
+          else
+            exe=src-tauri/target/release/bundle/macos/LocalClip.app/Contents/MacOS/localclip-desktop
+          fi
+          "$exe" > launch.log 2>&1 &
+          pid=$!
+          sleep 10
+          if ! kill -0 "$pid" 2>/dev/null; then echo "exited within 10 s"; cat launch.log; exit 1; fi
+          echo "alive at 10 s"
+          "$exe" > second.log 2>&1 &
+          pid2=$!
+          for i in $(seq 1 20); do kill -0 "$pid2" 2>/dev/null || break; sleep 1; done
+          if kill -0 "$pid2" 2>/dev/null; then echo "second instance did not hand over"; kill "$pid2"; exit 1; fi
+          kill -0 "$pid" 2>/dev/null || { echo "first instance died"; cat launch.log; exit 1; }
+          echo "second launch handed over; first still running"
+          # bash `kill` does not stop a native Windows process.
+          if [ "$RUNNER_OS" = "Windows" ]; then taskkill //F //IM localclip-desktop.exe; else kill "$pid"; fi
+          cat launch.log
+
+      # §7.4 / D30: silent install writes exactly two firewall rules for the
+      # installed LocalClip exe, Private profile only (TCP inbound, UDP 5353);
+      # the installed app starts; uninstall removes both rules.
+      - name: MSI install smoke (firewall rules)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $msi = (Get-ChildItem src-tauri/target/release/bundle/msi/*.msi | Select-Object -First 1).FullName
+          $p = Start-Process msiexec -ArgumentList "/i `"$msi`" /qn /l*v install.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content install.log -Tail 80; throw "install failed: $($p.ExitCode)" }
+          netsh advfirewall firewall show rule name=all verbose | Select-String -Context 0,14 'LocalClip'
+          $rules = @(Get-NetFirewallRule -DisplayName 'LocalClip*' -ErrorAction SilentlyContinue)
+          if ($rules.Count -ne 2) { throw "expected 2 LocalClip rules, found $($rules.Count)" }
+          $exe = $null
+          foreach ($r in $rules) {
+            $app = $r | Get-NetFirewallApplicationFilter
+            $port = $r | Get-NetFirewallPortFilter
+            "{0}: dir={1} action={2} profile={3} enabled={4} program={5} proto={6} port={7}" -f $r.DisplayName, $r.Direction, $r.Action, $r.Profile, $r.Enabled, $app.Program, $port.Protocol, $port.LocalPort
+            if ("$($r.Profile)" -ne 'Private') { throw "$($r.DisplayName): profile $($r.Profile), want Private only" }
+            if ("$($r.Direction)" -ne 'Inbound' -or "$($r.Action)" -ne 'Allow' -or "$($r.Enabled)" -ne 'True') { throw "$($r.DisplayName): not an enabled inbound allow rule" }
+            if (-not (Test-Path $app.Program) -or $app.Program -notlike "$env:ProgramFiles*") { throw "$($r.DisplayName): program $($app.Program) is not the installed exe" }
+            if ($exe -and $exe -ne $app.Program) { throw "rules point at different programs" }
+            $exe = $app.Program
+            if ($r.DisplayName -eq 'LocalClip (TCP)') {
+              if ("$($port.Protocol)" -ne 'TCP') { throw "TCP rule protocol $($port.Protocol)" }
+            } elseif ($r.DisplayName -eq 'LocalClip (mDNS)') {
+              if ("$($port.Protocol)" -ne 'UDP' -or "$($port.LocalPort)" -ne '5353') { throw "mDNS rule $($port.Protocol) $($port.LocalPort)" }
+            } else { throw "unexpected rule $($r.DisplayName)" }
+          }
+          # The Launch check's instance may still be running (bash `kill` does
+          # not always stop a native process); single-instance would make the
+          # installed app hand over to it and exit 0.
+          $old = @(Get-Process localclip-desktop -ErrorAction SilentlyContinue)
+          if ($old.Count) { "stopping leftover instances: $($old.Path -join ', ')"; $old | Stop-Process -Force; Start-Sleep 2 }
+          $proc = Start-Process $exe -PassThru
+          Start-Sleep 10
+          if ($proc.HasExited) { throw "installed app exited within 10 s (code $($proc.ExitCode))" }
+          "installed app alive at 10 s: $exe"
+          Stop-Process -Id $proc.Id -Force
+          Start-Sleep 2
+          $p = Start-Process msiexec -ArgumentList "/x `"$msi`" /qn /l*v uninstall.log" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Get-Content uninstall.log -Tail 80; throw "uninstall failed: $($p.ExitCode)" }
+          $left = @(Get-NetFirewallRule -DisplayName 'LocalClip*' -ErrorAction SilentlyContinue)
+          if ($left.Count -ne 0) { throw "uninstall left $($left.Count) LocalClip rules" }
+          if (Test-Path $exe) { throw "uninstall left $exe" }
+          "uninstall removed both rules and the exe"
+
+      - name: Upload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: localclip-desktop-${{ matrix.os }}
+          retention-days: 14
+          path: |
+            desktop/src-tauri/target/release/bundle/msi/*.msi
+            desktop/src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error

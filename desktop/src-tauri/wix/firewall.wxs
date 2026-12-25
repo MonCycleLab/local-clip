@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Windows firewall rules for LocalClip (plan §7.4, D30). Installed with the
+  MSI, removed on uninstall. Only the LocalClip exe (the bundler's main file,
+  Id "Path"), only the Private profile: TCP inbound for sync, UDP 5353 for mDNS.
+  The fire: namespace makes the Tauri bundler load WixFirewallExtension.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi"
+     xmlns:fire="http://schemas.microsoft.com/wix/FirewallExtension">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="LocalClipFirewall" Guid="{A5FBBF7C-8562-4299-AE9A-0C151E7E91DB}" Win64="yes">
+        <RegistryValue Root="HKLM" Key="Software\LocalClip" Name="FirewallRules" Type="integer" Value="1" KeyPath="yes" />
+        <fire:FirewallException Id="LocalClipTcp" Name="LocalClip (TCP)" Program="[#Path]" Protocol="tcp" Profile="private" Scope="any" />
+        <fire:FirewallException Id="LocalClipMdns" Name="LocalClip (mDNS)" Program="[#Path]" Protocol="udp" Port="5353" Profile="private" Scope="any" />
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

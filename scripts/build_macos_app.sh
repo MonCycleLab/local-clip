@@ -1,57 +1,45 @@
 #!/usr/bin/env bash
-# Build a self-contained, double-clickable LocalClip.app from the SPM package.
+# Build the LocalClip desktop app for macOS (Tauri) and sign it with an
+# Apple Development certificate. Not notarized (v0.4.0, D28): fine for your
+# own Macs; Developer ID signing and notarization come before a public
+# release (plan §1.3 R2).
 #
-# This is a lightweight bundle around the `swift build` product — enough to run
-# the app day-to-day on macOS. (The eventual iOS work will introduce a proper
-# Xcode workspace hosting both macOS + iOS; this script is the interim path to
-# a usable .app.)
+# Usage: scripts/build_macos_app.sh
+#   APPLE_SIGNING_IDENTITY  optional; defaults to the first "Apple Development"
+#                           identity in the keychain.
 #
-# Output: desktop-macos/LocalClipMac/dist/LocalClip.app
+# Output: desktop/src-tauri/target/release/bundle/{macos/LocalClip.app,dmg/LocalClip_*.dmg}
 set -euo pipefail
 
-ROOT="/Volumes/WD2T/dev/localClip"
-PKG="$ROOT/desktop-macos/LocalClipMac"
-DIST="$PKG/dist"
-APP="$DIST/LocalClip.app"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT/desktop"
 
-echo "[build] compiling Rust core (release)…"
-( cd "$ROOT/core" && cargo build --release -p localclip-ffi >/dev/null )
+if [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+  APPLE_SIGNING_IDENTITY="$(security find-identity -v -p codesigning \
+    | sed -n 's/.*"\(Apple Development: [^"]*\)".*/\1/p' | head -1)"
+fi
+if [ -z "$APPLE_SIGNING_IDENTITY" ]; then
+  echo "[build] no Apple Development identity in the keychain; set APPLE_SIGNING_IDENTITY" >&2
+  exit 1
+fi
+export APPLE_SIGNING_IDENTITY
+# Make sure no notarization credentials leak in from the environment.
+unset APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID APPLE_API_KEY APPLE_API_ISSUER APPLE_API_KEY_PATH
 
-echo "[build] compiling Swift app (release)…"
-( cd "$PKG" && LOCALCLIP_RUST_PROFILE=release swift build -c release >/dev/null )
+echo "[build] npm ci"
+npm ci
+echo "[build] tauri build (app + dmg), signing with an Apple Development identity"
+npx tauri build --bundles app,dmg
 
-BIN="$PKG/.build/release/LocalClipApp"
-[ -x "$BIN" ] || { echo "[build] ERROR: $BIN not found"; exit 1; }
+BUNDLE="src-tauri/target/release/bundle"
+APP="$BUNDLE/macos/LocalClip.app"
+DMG="$(ls -t "$BUNDLE"/dmg/*.dmg | head -1)"
 
-echo "[build] assembling $APP …"
-rm -rf "$APP"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/LocalClip"
+echo "[build] verifying signature"
+codesign --verify --deep --strict "$APP"
+codesign -dv "$APP" 2>&1 | grep -E '^(Authority=Apple Development|TeamIdentifier|Runtime Version)'
+/usr/libexec/PlistBuddy -c 'Print :NSBonjourServices:0' "$APP/Contents/Info.plist"
 
-cat > "$APP/Contents/Info.plist" <<'PLIST'
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key>            <string>LocalClip</string>
-  <key>CFBundleDisplayName</key>     <string>LocalClip</string>
-  <key>CFBundleIdentifier</key>      <string>com.localclip.mac</string>
-  <key>CFBundleExecutable</key>      <string>LocalClip</string>
-  <key>CFBundlePackageType</key>     <string>APPL</string>
-  <key>CFBundleShortVersionString</key> <string>0.2.0</string>
-  <key>CFBundleVersion</key>         <string>0.2.0</string>
-  <key>LSMinimumSystemVersion</key>  <string>13.0</string>
-  <key>NSHighResolutionCapable</key> <true/>
-  <!-- LocalClip needs the local network to discover and sync with peers. -->
-  <key>NSLocalNetworkUsageDescription</key>
-  <string>LocalClip syncs your clipboard with your other devices on this network.</string>
-</dict>
-</plist>
-PLIST
-
-# Ad-hoc codesign so it launches without "damaged app" errors locally.
-echo "[build] ad-hoc codesigning…"
-codesign --force --deep --sign - "$APP" >/dev/null 2>&1 || echo "[build] (codesign skipped/failed; app may still run)"
-
-echo "[build] done: $APP"
-echo "[build] launch with:  open \"$APP\""
+echo "[build] done"
+echo "  app: $ROOT/desktop/$APP"
+echo "  dmg: $ROOT/desktop/$DMG"

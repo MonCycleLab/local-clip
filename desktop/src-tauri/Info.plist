@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Merged into LocalClip.app by the Tauri bundler. Local Network privacy
+     (macOS 15+): plan §7.4. -->
+<plist version="1.0">
+<dict>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>LocalClip finds your other devices on this network to sync the clipboard.</string>
+  <key>NSBonjourServices</key>
+  <array>
+    <string>_localclip._tcp</string>
+  </array>
+</dict>
+</plist>

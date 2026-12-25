@@ -47,6 +47,16 @@ enum Cmd {
         /// name). Useful for testing reconnect of the same identity.
         #[arg(long)]
         id: Option<String>,
+
+        /// Start with sync paused: online, but nothing is sent or applied.
+        #[arg(long)]
+        paused: bool,
+
+        /// Test builds only (`--features test-support`): also dial this
+        /// loopback peer directly, without mDNS. Repeatable.
+        #[cfg(feature = "test-support")]
+        #[arg(long = "peer")]
+        peers: Vec<std::net::SocketAddr>,
     },
 
     /// Print a fresh random group code.
@@ -55,11 +65,17 @@ enum Cmd {
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    // mdns_sd stays at warn unless RUST_LOG names it: at debug it prints TXT
+    // records, which carry the group fingerprint (never in logs, D31).
+    let env = std::env::var("RUST_LOG").unwrap_or_default();
+    let spec = if env.trim().is_empty() { "info".to_string() } else { env };
+    let mut filter = tracing_subscriber::EnvFilter::try_new(&spec)
+        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+    if !spec.contains("mdns_sd") {
+        filter = filter.add_directive("mdns_sd=warn".parse().expect("static directive"));
+    }
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
-        )
+        .with_env_filter(filter)
         .with_target(false)
         .init();
 
@@ -69,11 +85,21 @@ async fn main() -> anyhow::Result<()> {
             println!("{}", crypto::generate_group_code());
             Ok(())
         }
-        Cmd::Serve { name, code, port, id } => serve(name, code, port, id).await,
+        #[cfg(not(feature = "test-support"))]
+        Cmd::Serve { name, code, port, id, paused } => serve(name, code, port, id, paused, Vec::new()).await,
+        #[cfg(feature = "test-support")]
+        Cmd::Serve { name, code, port, id, paused, peers } => serve(name, code, port, id, paused, peers).await,
     }
 }
 
-async fn serve(name: String, code: Option<String>, port: u16, id: Option<String>) -> anyhow::Result<()> {
+async fn serve(
+    name: String,
+    code: Option<String>,
+    port: u16,
+    id: Option<String>,
+    paused: bool,
+    peers: Vec<std::net::SocketAddr>,
+) -> anyhow::Result<()> {
     let code = code.unwrap_or_else(|| {
         let c = crypto::generate_group_code();
         println!(">> generated group code: {c}");
@@ -88,9 +114,26 @@ async fn serve(name: String, code: Option<String>, port: u16, id: Option<String>
         group_code: code.clone(),
         listen_port: port,
         blocked_device_ids: Vec::new(),
+        platform: Some("cli".to_string()),
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        paused,
     };
+    #[cfg(feature = "test-support")]
+    if !peers.is_empty() {
+        // Loopback test mode: one connection per pair, no mDNS.
+        localclip_core::node::test_support_disable_mdns();
+    }
     info!("starting node as {} ({})", name, device_id);
     let (node, mut events) = Node::start(cfg).await?;
+    #[cfg(feature = "test-support")]
+    for p in peers {
+        node.add_static_peer(p);
+    }
+    #[cfg(not(feature = "test-support"))]
+    let _ = peers;
+    if paused {
+        println!(">> sync paused (--paused): nothing will be sent or applied");
+    }
 
     // Spawn the event printer.
     tokio::spawn(async move {
@@ -101,6 +144,17 @@ async fn serve(name: String, code: Option<String>, port: u16, id: Option<String>
                 }
                 NodeEvent::PeerOffline { device_id } => {
                     println!("[peer offline] {}", device_id);
+                }
+                NodeEvent::PeerIncompatible { device_id, device_name, version } => {
+                    println!(
+                        "[peer incompatible] {} ({}) speaks protocol v{} — needs update",
+                        device_name.as_deref().unwrap_or("(unknown)"),
+                        device_id.as_deref().unwrap_or("?"),
+                        version
+                    );
+                }
+                NodeEvent::PeerIncompatibleGone { device_id } => {
+                    println!("[peer incompatible gone] {}", device_id);
                 }
                 NodeEvent::ClipReceived { from_name, payload, .. } => match payload {
                     ClipPayload::Text { text } => {
@@ -116,6 +170,7 @@ async fn serve(name: String, code: Option<String>, port: u16, id: Option<String>
                             data.len()
                         );
                     }
+                    ClipPayload::Unknown => {}
                 },
             }
         }
@@ -151,15 +206,21 @@ async fn serve(name: String, code: Option<String>, port: u16, id: Option<String>
                         .and_then(|e| e.to_str())
                         .unwrap_or("png")
                         .to_lowercase();
-                    node.broadcast_image(format, 0, 0, bytes).await;
-                    println!(">> broadcast image {} ({} bytes)", path.trim(), len);
+                    match node.broadcast_image(format, 0, 0, bytes).await {
+                        Ok(()) => println!(">> broadcast image {} ({} bytes)", path.trim(), len),
+                        Err(e) => println!(">> not sent: {e}"),
+                    }
                 }
                 Err(e) => println!(">> failed to read {}: {}", path.trim(), e),
             }
             continue;
         }
-        node.broadcast_text(line).await;
+        if let Err(e) = node.broadcast_text(line).await {
+            println!(">> not sent: {e}");
+        }
     }
+    // stdin closed: leave the group cleanly (unregister mDNS, close sessions).
+    node.shutdown().await?;
     Ok(())
 }
 

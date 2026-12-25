@@ -8,8 +8,14 @@ use crate::crypto::{self, CryptoError, Psk, SessionKey};
 use crate::protocol::Message;
 
 const MAGIC: &[u8; 4] = b"LCLP";
-const HANDSHAKE_VERSION: u32 = 1;
-const MAX_FRAME_BYTES: usize = 48 * 1024 * 1024; // fits a 32 MiB image after base64 inflation.
+/// Plaintext handshake version. Bumped together with the app protocol so a
+/// v1 peer is rejected before it can ever reach "online" (plan §3.1).
+pub const HANDSHAKE_VERSION: u32 = 2;
+/// Largest encrypted frame we send or accept; fits a 32 MiB image after
+/// base64 inflation.
+pub const MAX_FRAME_BYTES: usize = 48 * 1024 * 1024;
+/// Bytes an encrypted frame adds to its JSON plaintext (12 B nonce + 16 B tag).
+pub const FRAME_OVERHEAD: usize = 12 + 16;
 
 #[derive(Debug, Error)]
 pub enum TransportError {
@@ -34,9 +40,15 @@ pub enum TransportError {
 pub struct EncryptedStream {
     inner: TcpStream,
     key: SessionKey,
+    conn_id: [u8; 32],
 }
 
 impl EncryptedStream {
+    /// Same on both ends of this connection (plan D36).
+    pub fn conn_id(&self) -> [u8; 32] {
+        self.conn_id
+    }
+
     /// Consume the stream and produce independently-usable reader/writer halves.
     pub fn split(self) -> (EncryptedReader, EncryptedWriter) {
         let (rd, wr) = self.inner.into_split();
@@ -91,6 +103,19 @@ impl EncryptedWriter {
     }
 }
 
+#[cfg(test)]
+impl EncryptedWriter {
+    /// Test helper: send an arbitrary JSON document as one encrypted frame
+    /// (e.g. a message type this build doesn't know).
+    pub(crate) async fn send_raw_json(&mut self, json: &[u8]) -> Result<(), TransportError> {
+        let frame = crypto::encrypt(&self.key, json);
+        self.inner.write_all(&(frame.len() as u32).to_le_bytes()).await?;
+        self.inner.write_all(&frame).await?;
+        self.inner.flush().await?;
+        Ok(())
+    }
+}
+
 /// Internal helper trait avoiding duplicate read_exact impls for both halves.
 trait AsyncReadExactExt {
     async fn read_buf_exact(&mut self, buf: &mut [u8]) -> Result<(), TransportError>;
@@ -135,10 +160,20 @@ async fn read_exact<R: AsyncReadExactExt>(r: &mut R, buf: &mut [u8]) -> Result<(
 /// The handshake itself is unencrypted — the nonces are public — but the PSK
 /// never crosses the wire, and any peer without the same PSK cannot decrypt
 /// the very first encrypted frame we attempt to exchange afterward.
-pub async fn handshake(mut stream: TcpStream, psk: &Psk) -> Result<EncryptedStream, TransportError> {
-    // Send our half.
+pub async fn handshake(stream: TcpStream, psk: &Psk) -> Result<EncryptedStream, TransportError> {
     let mut our_nonce = [0u8; 16];
     OsRng.fill_bytes(&mut our_nonce);
+    handshake_with_nonce(stream, psk, our_nonce).await
+}
+
+/// [`handshake`] with a chosen nonce. Tests use it to pick which of two
+/// connections gets the smaller `conn_id`.
+pub(crate) async fn handshake_with_nonce(
+    mut stream: TcpStream,
+    psk: &Psk,
+    our_nonce: [u8; 16],
+) -> Result<EncryptedStream, TransportError> {
+    // Send our half.
     let mut hello = Vec::with_capacity(4 + 4 + 16);
     hello.extend_from_slice(MAGIC);
     hello.extend_from_slice(&HANDSHAKE_VERSION.to_le_bytes());
@@ -160,7 +195,8 @@ pub async fn handshake(mut stream: TcpStream, psk: &Psk) -> Result<EncryptedStre
     their_nonce.copy_from_slice(&their_hello[8..]);
 
     let key = crypto::derive_session_key(psk, &our_nonce, &their_nonce);
-    Ok(EncryptedStream { inner: stream, key })
+    let conn_id = crypto::conn_id(&our_nonce, &their_nonce);
+    Ok(EncryptedStream { inner: stream, key, conn_id })
 }
 
 #[cfg(test)]
@@ -196,6 +232,43 @@ mod tests {
 
         let received = server.await.unwrap();
         assert_eq!(received, "ping");
+    }
+
+    #[tokio::test]
+    async fn both_ends_compute_the_same_conn_id() {
+        let psk = derive_psk("427315").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handshake(stream, &psk).await.unwrap().conn_id()
+        });
+        let client = handshake(TcpStream::connect(addr).await.unwrap(), &psk).await.unwrap();
+        let server_id = server.await.unwrap();
+        assert_eq!(client.conn_id(), server_id);
+        assert_ne!(server_id, [0u8; 32]);
+    }
+
+    #[tokio::test]
+    async fn handshake_rejects_v1_peer() {
+        let psk = derive_psk("427315").unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.unwrap();
+            handshake(stream, &psk).await.map(|_| ())
+        });
+        // A v1 peer: same magic, handshake version 1.
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let mut hello = Vec::new();
+        hello.extend_from_slice(MAGIC);
+        hello.extend_from_slice(&1u32.to_le_bytes());
+        hello.extend_from_slice(&[7u8; 16]);
+        client.write_all(&hello).await.unwrap();
+        match server.await.unwrap() {
+            Err(TransportError::VersionMismatch(1, 2)) => {}
+            other => panic!("expected VersionMismatch(1, 2), got {other:?}"),
+        }
     }
 
     #[tokio::test]

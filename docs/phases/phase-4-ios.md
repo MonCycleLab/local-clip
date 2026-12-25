@@ -1,5 +1,7 @@
 # Phase 4 — iOS 端
 
+> **v0.4.0 说明**：本 Phase 里 macOS 迁 Xcode、SwiftUI 菜单栏驻留的部分已被 v0.4.0 的 Tauri 桌面 App（`desktop/`）取代，`LocalClipMac/` 待删除（plan §8）。iOS 部分不受影响。
+
 > **状态：⏳ 未开始**
 
 ## 前置

@@ -105,6 +105,11 @@ pub extern "system" fn Java_com_localclip_android_NativeBridge_nativeStart(
         group_code,
         listen_port: port as u16,
         blocked_device_ids: Vec::new(),
+        // Platform comes from the build target; the C/JNI ABI has no
+        // app-version input, so it is left empty (display-only field).
+        platform: None,
+        app_version: String::new(),
+        paused: false,
     };
 
     match runtime().block_on(Node::start(cfg)) {
@@ -144,7 +149,11 @@ pub extern "system" fn Java_com_localclip_android_NativeBridge_nativeBroadcastTe
     let Some(node) = (unsafe { handle_ref(handle) }) else { return };
     let Some(text) = jstring_to_string(&mut env, &text) else { return };
     let inner = node.inner.clone();
-    runtime().spawn(async move { inner.broadcast_text(text).await });
+    runtime().spawn(async move {
+        if let Err(e) = inner.broadcast_text(text).await {
+            tracing::warn!(error = %e, "text not broadcast");
+        }
+    });
 }
 
 #[no_mangle]
@@ -162,9 +171,12 @@ pub extern "system" fn Java_com_localclip_android_NativeBridge_nativeBroadcastIm
     let Ok(bytes) = env.convert_byte_array(&data) else { return };
     let inner = node.inner.clone();
     runtime().spawn(async move {
-        inner
+        if let Err(e) = inner
             .broadcast_image(format, width as u32, height as u32, bytes)
             .await
+        {
+            tracing::warn!(error = %e, "image not broadcast");
+        }
     });
 }
 
@@ -238,9 +250,13 @@ pub extern "system" fn Java_com_localclip_android_NativeBridge_nativeFree(
     handle: jlong,
 ) {
     if handle != 0 {
-        unsafe {
-            drop(Box::from_raw(handle as *mut JniNode));
+        // Stop the node (port, mDNS, tasks; bounded to a few seconds) before
+        // freeing the handle.
+        let node = unsafe { Box::from_raw(handle as *mut JniNode) };
+        if let Err(e) = runtime().block_on(node.inner.shutdown()) {
+            tracing::warn!(error = %e, "node shutdown incomplete");
         }
+        drop(node);
     }
 }
 

@@ -27,8 +27,8 @@ target/
 # Node / Tauri / SvelteKit
 node_modules/
 .svelte-kit/
-desktop-windows/build/
-desktop-windows/src-tauri/gen/schemas/
+desktop/build/
+desktop/src-tauri/gen/schemas/
 # Swift / Xcode build state (NOT the .xcodeproj itself — that's committed)
 .build/
 .swiftpm/
