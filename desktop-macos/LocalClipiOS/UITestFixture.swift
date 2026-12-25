@@ -79,7 +79,7 @@ final class FixtureModel: ObservableObject, PhoneActions {
         ui.groupCode = "111222"
     }
     func joinGroup(_ code: String) -> Bool {
-        log.append("join:\(code)")
+        log.append("join")  // the code shows on the group page; never logged
         ui.groupCode = code
         return true
     }

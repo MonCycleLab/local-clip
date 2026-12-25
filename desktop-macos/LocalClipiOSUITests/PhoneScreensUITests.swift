@@ -56,10 +56,12 @@ final class PhoneScreensUITests: XCTestCase {
         field.tap()
         field.typeText("427315")
         waitFor(text("Allow paste from other apps"))
-        expectLog("join:427315")
+        expectLog("join")
         app.buttons["not-now"].tap()
         waitFor(el("capsule"))
-        expectLog("join:427315,onboarded")
+        expectLog("join,onboarded")
+        app.buttons["open-group"].tap()
+        waitFor(text("427 315"))
     }
 
     func testNewGroupFromFirstLaunch() {
@@ -168,7 +170,9 @@ final class PhoneScreensUITests: XCTestCase {
         field.tap()
         field.typeText("123456")
         waitFor(el("capsule"))
-        expectLog("join:123456")
+        expectLog("join")
+        app.buttons["open-group"].tap()
+        waitFor(text("123 456"))
     }
 
     func testSettingsRename() {
