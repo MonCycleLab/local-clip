@@ -216,3 +216,17 @@ PROBE reader_decoded ok 64x48
 | `cd core && cargo test --test two_node -- --ignored` | 1 passed |
 | `cd desktop/src-tauri && cargo test` | 57 passed, 6 ignored |
 | `cargo build --target aarch64-apple-ios(-sim) -p localclip-ffi`、`cargo build -p localclip-jni --features test-support` | 都通过 |
+
+### 预编译产物（T4 接口定下后第一次生成）
+
+- xcframework：本机 `scripts/build_rust_apple.sh`。jniLibs：本机没有 NDK，由 CI 新增的 `android-libs` job 用 runner 自带的 NDK 跑 `scripts/build_android_libs.sh`，下载它的 `jniLibs` 产物提交（run 51707715154）。
+- 两个构建脚本加了 `--remap-path-prefix`（cargo 目录 → `/cargo`，仓库目录 → `/localclip`）：之前提交的二进制里带着构建机的家目录路径（panic 位置字符串），公开仓库里不应出现。新产物里 `/Users/`、`/home/` 都是 0 处。
+- xcframework 的两个通用切片（macOS、iOS 模拟器）各约 58 MB，GitHub 提示超过建议的 50 MB（硬上限 100 MB）。
+
+| 检查 | 结果 |
+|---|---|
+| xcframework 三个切片 `nm -gU` | 都导出 25 个 `lc_*` 函数，没有 `lc_node_add_test_peer`；`/Users/` 0 处 |
+| C 程序直接链接 macOS 切片，调 `lc_sync_decide`、`lc_node_start_v2`、`lc_node_advertisement`、`lc_node_foreground_pull` | 输出正确，`C_LINK_OK` |
+| `xcodebuild -scheme LocalClipiOS -destination 'generic/platform=iOS Simulator' build`、`-scheme LocalClipMac build` | 都 BUILD SUCCEEDED |
+| CI `android-libs`：三个 ABI 的 `.so` 用 `llvm-nm -D` 检查 | 10 个 v0.5.0 JNI 函数都在，没有 `nativeAddTestPeer` |
+| 下载的 `.so` 里 `/Users/`、`/home/` | 0 处 |
