@@ -1,0 +1,16 @@
+# T0 probe (docs/v0.5.0/plan.md §11 T0 ①): discover a LocalClip peer through
+# the system mDNSResponder (`dns_sd`), then sync one text each way with the
+# real core. Not part of the core workspace; run by
+# scripts/probes/run_ios_dnssd_probe.sh on an iOS simulator.
+[package]
+name = "localclip-probe-dnssd"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+localclip-core = { path = "../../../core/localclip-core", features = ["test-support"] }
+tokio = { version = "1", features = ["full"] }
+libc = "0.2"
