@@ -31,7 +31,9 @@ class CliPeerTest {
             assertEquals(Capsule.Received("host-cli"), phone.capsule)
             assertEquals(Clip.Text("cli-preset"), phone.clipboard.clip)
 
-            phone.clipboard.copy(Clip.Text("phone-to-cli"))
+            // Strictly after the write above: the same millisecond would read as "unchanged".
+            val after = maxOf(System.currentTimeMillis(), (phone.clipboard.markerValue ?: 0) + 1)
+            phone.clipboard.copy(Clip.Text("phone-to-cli"), at = after)
             phone.sync()
             assertEquals(Capsule.Sent(1), phone.capsule)
             Thread.sleep(1_000) // let the CLI print it before the node goes
