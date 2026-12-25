@@ -1,0 +1,126 @@
+# LocalClip v0.5.0 测试记录
+
+> 方案见 [plan.md](plan.md)，验收标准见 [prd.md](prd.md)。本文件按任务顺序追加，只记录实际跑过的命令和实际看到的现象。
+
+## T0 探针
+
+全部在 iOS 模拟器、本机和 GitHub Actions 上完成，没有用真机（M16）。探针代码在 `scripts/probes/`，是一次性的：T3（iOS 发现后端）和 T10（CI 的正式 Android 任务）落地后可以删除。
+
+### 环境
+
+| 项 | 值 |
+|---|---|
+| 本机 | macOS 27.3，arm64；Xcode 27.3（27C47）；rustc 1.100.1；xcodegen 2.49.1 |
+| iOS 模拟器 | 为探针新建的 iPhone 模拟器设备，iOS 26.2 运行时；只用 `xcrun simctl boot` 启动，不打开 Simulator.app（模拟器剪贴板不和本机同步），用完 `simctl shutdown` |
+| Rust iOS 目标 | `aarch64-apple-ios-sim`（`rustup target add`） |
+| CI | `ubuntu-latest`，`reactivecircus/android-emulator-runner@v2`，API 34、x86_64、`google_apis` 镜像；NDK 用 runner 自带的 `ANDROID_NDK_LATEST_HOME`；Gradle 8.9、AGP 8.5.2、Kotlin 2.0.20、JDK 17 |
+
+### ① iOS：Rust 经 `dns_sd` 注册和发现（M7）
+
+**探针**：`scripts/probes/ios-dnssd`，独立的 Rust 小程序（不在 `core` 工作区里），手写 `dns_sd.h` 的声明，依赖 `localclip-core`（`test-support`）。流程：
+
+1. 启动真实的核心节点（关掉核心自带的 `mdns-sd`）。
+2. `DNSServiceRegister` 注册 `_localclip._tcp`，端口是节点的监听端口，TXT 和 `mdns-sd` 后端一样（`did`、`name`、`gfp`、`v`、`os`）。
+3. `DNSServiceBrowse` 浏览，找到本次启动的宿主 CLI 实例后 `DNSServiceResolve` 取端口和 TXT，按 `gfp` 判断同组，再 `DNSServiceGetAddrInfo` 取 IPv4。
+4. 把地址交给核心（`add_static_peer`），握手后双向各同步一条文本。
+
+所有 `DNSServiceRef` 的 socket 用 `poll` 轮询，`DNSServiceProcessResult` 处理回调。输出只有 `PROBE` 行，不打印地址、主机名、组码和组指纹。
+
+**命令**：
+
+```bash
+scripts/probes/run_ios_dnssd_probe.sh host          # 探针作为 macOS 进程跑（先在本机调通）
+scripts/probes/run_ios_dnssd_probe.sh sim <UDID>    # 探针用 xcrun simctl spawn 跑在模拟器里
+```
+
+脚本在本机起一个 `localclip serve`（`mdns-sd`），等它看到探针上线后往它的 stdin 写一行，再检查两边是否都收到。`vtool -show-build` 确认模拟器版探针是 `platform IOSSIMULATOR`。
+
+**结果**（模拟器，连跑 4 次全部通过；`host` 模式同样通过）：
+
+```
+PROBE node_start ok
+PROBE browse_iface loopback
+PROBE browse_found a _localclip._tcp instance
+PROBE resolve ok txt_keys=["did", "gfp", "name", "os", "v"] v=2 os=cli same_group=true
+PROBE resolve ok txt_keys=["did", "gfp", "name", "os", "v"] v=2 os=cli same_group=true
+PROBE addrinfo ok ipv4
+PROBE register ok
+PROBE peer_online ok
+PROBE send ok
+PROBE receive ok
+PROBE result PASS
+HOST receive_from_probe ok
+HOST mdns_sd_sees_probe_registration yes
+RESULT PASS (sim)
+```
+
+- 模拟器里经系统 mDNSResponder 能注册、浏览、解析、取地址，拿到的是宿主机上 `mdns-sd` 广告的 CLI；反过来 CLI 的 `mdns-sd` 也看到了探针经 `dns_sd` 的注册（`discovery: peer found … ios-probe-…`）。两种实现能互相发现。
+- 解析结果的 TXT 键齐全，`v=2`，同组判断正确；核心用拿到的地址握手，两个方向的文本都收到了。
+- **踩到的坑**：浏览结果先从回环接口（接口号 1）报上来。解析时沿用这个接口号仍能成功，但 `DNSServiceGetAddrInfo` 沿用它会一直等不到地址（把探针改回沿用接口号后在本机复现：`resolve ok` 之后 `discover FAIL timeout`）。解析和取地址都改用接口号 0（任意接口）后通过。已写进 plan §4.6。
+- **结论**：M7 成立，T3 按 `dns_sd` 后端做。
+- **模拟器覆盖不到的**：模拟器用的是本机的 mDNSResponder，不受 iOS 本地网络权限约束（没有权限弹框，也不会出现 `kDNSServiceErr_PolicyDenied`），也没有真机的 Wi‑Fi 接口。权限的三种状态、`NSBonjourServices` 声明是否生效、真机之间的发现，仍按 plan §10.3 进手动测试清单。
+
+### ② iOS：查剪贴板元数据弹不弹「允许粘贴」（§6.2）
+
+**探针**：`scripts/probes/ios-pasteboard`，XcodeGen 生成的小 App（`com.localclip.probe.paste`）加 UI 测试。UI 测试的 runner 是另一个 App，它往剪贴板放一条带 `org.nspasteboard.ConcealedType` 的文本，对被测 App 来说就是「从其他 App 复制」。
+
+- `testMetadataQueriesDoNotPrompt`：被测 App 启动后只读 `changeCount`、`types`、`hasStrings`、`hasImages`，测试在 4 秒内找「Allow Paste / Don't Allow Paste」按钮（被测 App 和 SpringBoard 里都找）。
+- `testReadingStringPrompts`（对照）：被测 App 在后台线程读 `string`，应当弹框；点「Allow Paste」后应读到原文。
+
+**命令**：`scripts/probes/run_ios_pasteboard_probe.sh <UDID>`（工程生成到临时目录，不进仓库）。
+
+**结果**（两个用例都通过）：
+
+```
+PROBE meta_result meta changeCount=1 hasStrings=true hasImages=false concealed=true transient=false
+PROBE meta_prompt none
+PROBE read_prompt shown
+PROBE read_after_allow read=t0-probe-text
+```
+
+- 只查 `changeCount`、`types`、`hasStrings`、`hasImages` 不弹框；读 `string` 弹框（对照成立，说明这个检测方法能看到弹框）。
+- 不读内容就能从 `types` 看到 `org.nspasteboard.ConcealedType`，§6.2 的敏感判断可行。
+- 模拟器的「从其他 App 粘贴」是默认的「询问」。真机上「拒绝 / 允许」两种设置、`UIPasteControl`、各系统大版本复测仍进手动测试清单。
+
+### ③ Android：CI 模拟器经 `10.0.2.2` 直连宿主 CLI（§10.2）
+
+**探针**：`scripts/probes/run_android_probes.sh` 的前半段。宿主机跑普通 CLI，固定监听端口；`test-support` 版 CLI 交叉编译到 `x86_64-linux-android`，`adb push` 到模拟器后用 `adb shell` 运行，`--peer 10.0.2.2:<端口>` 直连宿主（模拟器的组播出不去）。双方上线后各发一条文本。
+
+**结果**（CI run 51694230226、51695238082 的 `android-probe` 任务）：
+
+```
+PROBE emulator_api 34
+PROBE alias_peer_online ok
+PROBE alias_host_to_emu ok
+PROBE alias_emu_to_host ok
+```
+
+- 模拟器经 `10.0.2.2` 连宿主机回环上的节点，握手、双向收发都正常。§10.2 的测试方式可行。
+- 这里跑的是 `adb shell` 下的 CLI 进程，不是 App 进程里的 `liblocalclip_jni.so`；网络路径相同（App 只多一个 `INTERNET` 权限）。App 里经 `nativeAddTestPeer` 直连在 T4 加了测试入口后，由 T6 / T10 的模拟器测试覆盖。
+
+### ④ Android：`FileProvider` 图片写入剪贴板后被另一个 App 读出（§7.3）
+
+**探针**：`scripts/probes/android-clip`，两个 App：
+
+- 写入方 `com.localclip.probe.writer`：`FileProvider` 不导出、`grantUriPermissions=true`，路径 `cache-path clips/`，和 §7.3 一致。它的 instrumentation 测试把 64×48 的 PNG（左红右蓝）写到 `cacheDir/clips/`，用 `ClipData.newUri` 放进剪贴板。
+- 读取方 `com.localclip.probe.reader`（另一个 UID）：先 `am force-stop` 写入方，然后读取方的测试打开一个空 Activity，等到窗口焦点后读 `primaryClip`，按 URI 打开输入流并解码，核对尺寸和两侧像素颜色。
+
+**结果**（CI run 51695238082 的 `android-probe` 任务，`RESULT PASS`）：
+
+```
+PROBE writer_instrumentation ok
+PROBE reader_instrumentation ok
+PROBE writer_set_clip ok mime=image/png bytes=211
+PROBE writer_description_without_focus null
+PROBE reader_description mime=image/png timestamp_set=true
+PROBE reader_decoded ok 64x48
+```
+
+- 另一个 App 在写入方进程已停止的情况下也能读出并解码（系统按需拉起写入方的 provider）。MIME 是 `image/png`，描述里的时间戳有值（M4 用它判断变没变）。
+- **额外发现**：写入方的 instrumentation 进程没有获得焦点的窗口，`setPrimaryClip` 之后立刻读 `primaryClipDescription` 得到 `null`（第一次运行 51694230226 里把它当断言，失败；第二次改成只记录，结果 `null`）。也就是说 Android 10+ 上**取描述也要求焦点**，不只是读内容。plan 已规定前台同步在拿到焦点后才开始，§7.3 补了一句说明。
+
+### CI 改动
+
+- `ci.yml` 的 push 触发加上 `0.5.0` 分支（原来只有 `0.4.0`，本分支的推送不跑 CI）。
+- 新增 `android-probe` 任务（③ ④）。T10 做正式的 Android 任务时替换它。
+- 私有地址检查放行 `10.0.2.2`（只放行这一个地址）：它是 Android 模拟器里宿主机的固定别名，plan §10.2 和测试脚本都要写它。不放行的话，本分支已有的 plan.md 就过不了这项检查。

@@ -230,6 +230,7 @@ Android 的复制时间只有在「描述时间戳 ≤ 现在 + 5 秒」时才�
 ### 4.6 iOS 发现后端（M7）
 - `discovery.rs` 抽出 `DiscoveryBackend` trait（注册、浏览、发现和移除事件、停止），现有 `mdns-sd` 实现原样搬进去。
 - 新增 `discovery/dnssd.rs`，只在 `target_os = "ios"` 编译：用系统 `dns_sd` 接口 `DNSServiceRegister`、`DNSServiceBrowse`、`DNSServiceResolve`、`DNSServiceGetAddrInfo`。每个 `DNSServiceRef` 的 socket（`DNSServiceRefSockFD`）由一个后台线程 `poll`，回调转成现有的发现事件（TXT 解析、同组筛选、不兼容判断都复用）。`shutdown()` 时先注销服务，再释放所有 `DNSServiceRef` 并 join 线程，满足 v0.4.0 §4.1 的停机保证。
+- T0 探针结论（test-record.md）：iOS 模拟器上经 `dns_sd` 注册、浏览、解析、取地址都能拿到宿主机上 `mdns-sd` 广告的 CLI 对端，对端也能看到我们的注册，M7 成立。实现要点：浏览结果会先从回环接口报上来；沿用这个接口号时解析能成功，但 `DNSServiceGetAddrInfo` 一直等不到地址（T0 复现过），所以解析和取地址都用接口号 0（任意接口）。
 - 权限状态分开上报：
   - 回调返回 `kDNSServiceErr_PolicyDenied` → `NodeEvent::DiscoveryDenied`（权限被拒）。
   - 首次使用时系统正在询问、还没结果 → 不报错，`foreground_pull` 照常等到截止时间。
@@ -347,7 +348,7 @@ char *lc_node_broadcast_image_v2(LcNode*, const char *format, uint32_t w, uint32
 
 ### 6.2 剪贴板
 - **判断变没变**：`UIPasteboard.general.changeCount` 和 `LastSync` 里存的值比较。这个调用不会弹「允许粘贴」。
-- **敏感**：`UIPasteboard.general.types` 包含 `org.nspasteboard.ConcealedType` 或 `org.nspasteboard.TransientType` → 敏感。只看类型不读内容。（T0 在模拟器上确认查类型不弹框；真机确认进手动清单。）
+- **敏感**：`UIPasteboard.general.types` 包含 `org.nspasteboard.ConcealedType` 或 `org.nspasteboard.TransientType` → 敏感。只看类型不读内容。（T0 已在模拟器上确认查 `types`、`changeCount`、`hasStrings`、`hasImages` 不弹框，读 `string` 会弹框，见 test-record.md；真机确认进手动清单。）
 - **读**：先看 `hasStrings` / `hasImages`（不弹框）。两者都为假 → `Unsupported`（空或格式不支持），推进标记但不发。文本读 `string`；图片优先读 `public.png` 数据，没有再读 `image` 转 PNG。
 - **写**：文本 `setItems([[UTType.plainText: text]])`；图片 `setItems([[UTType.png: data]])`。写完立刻记下新的 `changeCount`，作为 `LastSync` 的一部分，避免下次把自己写进去的内容当成「本机变了」。
 - 图片超过 32 MiB：不发，Toast 提示（同桌面文案）。
@@ -384,11 +385,11 @@ char *lc_node_broadcast_image_v2(LcNode*, const char *format, uint32_t w, uint32
 
 ### 7.3 剪贴板
 - Android 10 起只有输入法或**当前有焦点**的 App 能读剪贴板。所以前台同步在 Activity 拿到窗口焦点后（`onWindowFocusChanged(true)`）才开始，不在 `onResume` 里读；第 4 步真正读内容前再确认一次仍有焦点，失去焦点就放弃本轮，下次拿到焦点再来。
-- **判断变没变**：`clipboardManager.primaryClipDescription?.timestamp`（API 26+，复制时的墙钟时间）和 `LastSync` 里存的值比较。只取描述不触发 Android 12+ 的「已从剪贴板粘贴」提示；读内容（`primaryClip`）会触发，所以只在变了时才读。
+- **判断变没变**：`clipboardManager.primaryClipDescription?.timestamp`（API 26+，复制时的墙钟时间）和 `LastSync` 里存的值比较。只取描述不触发 Android 12+ 的「已从剪贴板粘贴」提示，但取描述同样要求有焦点（T0：没有焦点的进程拿到的描述是 `null`），所以也只在拿到焦点后取；读内容（`primaryClip`）会触发，所以只在变了时才读。
 - **复制时间**：同一个 `timestamp`，作为 `Local::Changed.copied_at_ms`，所以 Android 两边都变时能按时间取新的。
 - **敏感**：`description.extras?.getBoolean("android.content.extra.IS_SENSITIVE")`。用字符串键而不是 API 33 的常量，这样低版本系统上来源 App 设置了这个标记也能识别；读 extras 出错按 `Unknown`（当作敏感）。
 - **读图片**：剪贴板项带 `content://` URI 且 MIME 是 `image/*` 时，用 `ContentResolver.openInputStream` 读，转 PNG。
-- **写图片**：PNG 存到 `cacheDir/clips/<hash>.png`，经 `FileProvider`（不导出，`grantUriPermissions=true`）生成 URI，用 `ClipData.newUri` 写入；目录里只保留最近 3 个文件。T0 在模拟器上确认其他 App 能粘贴出来。
+- **写图片**：PNG 存到 `cacheDir/clips/<hash>.png`，经 `FileProvider`（不导出，`grantUriPermissions=true`）生成 URI，用 `ClipData.newUri` 写入；目录里只保留最近 3 个文件。T0 已在模拟器上确认另一个 App（另一个 UID，写入方进程已停止）能读出并解码，见 test-record.md。
 - 写入后记下新的描述时间戳作为 `LastSync` 的一部分。
 
 ### 7.4 网络
