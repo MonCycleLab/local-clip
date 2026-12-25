@@ -1,6 +1,6 @@
 [package]
 name = "localclip-desktop"
-version = "0.4.0"
+version = "0.5.0"
 description = "LocalClip — local-network clipboard sync (macOS and Windows)"
 authors = ["LocalClip"]
 edition = "2021"
@@ -57,7 +57,7 @@ keyring = { version = "3", features = ["apple-native"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSWindow", "NSButton", "NSControl", "NSView", "NSResponder", "NSPasteboard"] }
 # NSProcessInfo version check for NSPasteboard.accessBehavior (plan §6.2).
-objc2-foundation = { version = "0.3", features = ["NSProcessInfo"] }
+objc2-foundation = { version = "0.3", features = ["NSProcessInfo", "NSArray", "NSString", "NSEnumerator"] }
 
 # Windows-only deps: DPAPI bindings for at-rest encryption of the group code.
 [target.'cfg(windows)'.dependencies]
@@ -68,4 +68,29 @@ windows = { version = "0.58", features = [
     "Win32_Foundation",
     "Win32_Security_Cryptography",
     "Win32_System_Memory",
+    # Sensitive-content markers on the clipboard (v0.5.0 M14).
+    "Win32_System_DataExchange",
 ] }
+
+# Tests only: loopback dialing (Node::add_static_peer) for the in-process
+# phone-to-desktop latest test. Resolver 2 keeps this out of normal builds.
+[dev-dependencies]
+localclip-core = { path = "../../core/localclip-core", features = ["test-support"] }
+
+# Image hashing and encoding at full speed in dev and test builds too:
+# answering a large clip fetch must finish within the core's 2 s host-read
+# limit (plan §8), and the end-to-end test checks that in a debug build.
+[profile.dev.package.png]
+opt-level = 3
+[profile.dev.package.fdeflate]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.adler2]
+opt-level = 3
+[profile.dev.package.image]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

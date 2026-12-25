@@ -363,6 +363,12 @@ jobs:
             fi
             echo "absent: $hook"
           done
+          # localclip-core's test-support is a dev-dependency only (the
+          # in-process latest test); the app itself must not pull it in.
+          if (cd src-tauri && cargo tree -e features,no-dev -i localclip-core --prefix none) \
+              | grep -F 'localclip-core feature "test-support"'; then
+            echo "desktop release build pulls in test-support"; exit 1
+          fi
 
       # Starts, stays up 10 s; a second launch hands over to the running
       # instance (single-instance plugin) and exits; then stop it.

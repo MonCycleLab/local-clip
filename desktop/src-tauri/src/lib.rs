@@ -23,6 +23,7 @@ use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 mod clip;
+mod current;
 mod group;
 mod netmon;
 mod panel;
@@ -58,6 +59,10 @@ impl NodeOps for RealOps {
     }
     fn set_paused(&self, h: &Arc<Node>, paused: bool) {
         h.set_paused(paused);
+        if paused {
+            // Paused: nothing is offered as the current clip (plan §8).
+            h.invalidate_latest();
+        }
     }
 }
 
@@ -157,6 +162,8 @@ struct ControllerInner {
     toast: StdMutex<Option<(Toast, Instant)>>,
     /// Clipboard reads/writes and the host-side loopback guard (§6.1).
     host: clip::Host,
+    /// What the node offers as the current clip (v0.5.0 §8).
+    current: current::Current,
     /// Last 3 clips, and the group they belong to (cleared on a switch).
     recent: StdMutex<(Option<String>, recent::Recent)>,
     perm: StdMutex<perm::PermState>,
@@ -258,7 +265,7 @@ impl ControllerInner {
         let _ = self.changed.send(());
     }
 
-    fn handle_event(&self, generation: u64, evt: NodeEvent) -> bool {
+    fn handle_event(self: &Arc<Self>, generation: u64, evt: NodeEvent) -> bool {
         match evt {
             NodeEvent::PeerOnline(p) => {
                 let mut o = self.peers.lock().unwrap();
@@ -288,10 +295,20 @@ impl ControllerInner {
                 let mut o = self.peers.lock().unwrap();
                 o.generation == generation && o.incompatible.remove(&device_id).is_some()
             }
-            // Only fires after set_latest_* with large content; the desktop
-            // starts recording the current clip in v0.5.0 T5.
-            NodeEvent::LatestReadRequested { .. } | NodeEvent::DiscoveryDenied => false,
-            NodeEvent::ClipReceived { from, from_name, payload, .. } => {
+            // A phone fetches a current clip over the in-memory limit: read
+            // the clipboard now, off the event loop (plan §8).
+            NodeEvent::LatestReadRequested { req_id, hash } => {
+                let Some(node) = self.group.try_with_node(|n| n.clone()) else { return false };
+                let perm = self.perm.lock().unwrap().perm;
+                let allowed = matches!(perm, perm::Perm::Ok | perm::Perm::NotApplicable);
+                let inner = self.clone();
+                runtime().spawn_blocking(move || {
+                    inner.current.read_requested(&*node, req_id, &hash, allowed, || inner.host.read_now());
+                });
+                false
+            }
+            NodeEvent::DiscoveryDenied => false,
+            NodeEvent::ClipReceived { from, from_name, payload, seq, source_instance, sensitive, .. } => {
                 let platform = {
                     let o = self.peers.lock().unwrap();
                     if o.generation != generation {
@@ -306,18 +323,38 @@ impl ControllerInner {
                     return false;
                 }
                 let source = recent::Source { name: from_name.clone(), platform, is_self: false };
-                let added = match payload {
-                    ClipPayload::Text { text } => match self.host.write_text(&text) {
-                        Ok(()) => Some(recent::text_item(clip::text_hash(&text), &text, source, now_ms())),
+                let node = self.group.try_with_node(|n| n.clone());
+                // Received content written: it becomes the current clip
+                // (not if sensitive, §5.5).
+                let applied = |norm_hash: &str| {
+                    if let Some(n) = &node {
+                        let r = current::Received {
+                            from: &from,
+                            source_instance: &source_instance,
+                            seq,
+                            sensitive,
+                            payload: &payload,
+                        };
+                        self.current.applied(&**n, r, norm_hash);
+                    }
+                };
+                let added = match &payload {
+                    ClipPayload::Text { text } => match self.host.write_text_marked(text, sensitive) {
+                        Ok(()) => {
+                            let hash = clip::text_hash(text);
+                            applied(&hash);
+                            Some(recent::text_item(hash, text, source, now_ms()))
+                        }
                         Err(e) => {
                             warn!(error = %e, "couldn't write received text to the clipboard");
                             self.show_toast("error", format!("Couldn't paste content from {from_name}"));
                             None
                         }
                     },
-                    ClipPayload::Image { data, .. } => match self.host.write_png(&data) {
+                    ClipPayload::Image { data, .. } => match self.host.write_png_marked(data, sensitive) {
                         Ok((clip::Content::Image { width, height, rgba }, hash)) => {
-                            Some(recent::image_item(hash, width, height, &rgba, data, source, now_ms()))
+                            applied(&hash);
+                            Some(recent::image_item(hash, width, height, &rgba, data.clone(), source, now_ms()))
                         }
                         Ok(_) => None,
                         Err(e) => {
@@ -329,6 +366,8 @@ impl ControllerInner {
                     ClipPayload::Unknown => None,
                 };
                 match added {
+                    // Sensitive content is written but not listed (§5.5).
+                    Some(_) if sensitive => false,
                     Some((item, original)) => {
                         self.add_recent(item, original);
                         true
@@ -377,12 +416,14 @@ impl ControllerInner {
     /// back) and send it through the current node. Runs on the listener
     /// thread. Returns whether the read was slow (D37).
     fn local_changed(self: &Arc<Self>) -> bool {
-        let (taken, stat) = self.host.take_local();
+        let (local, stat) = self.host.take_local();
         let slow = stat.is_some_and(|s| s.slow());
         if let Some(st) = stat {
             tracing::debug!(elapsed_ms = st.elapsed.as_millis() as u64, bytes = st.bytes, slow, "clipboard read");
         }
-        if let Some((content, hash)) = taken {
+        // Sensitive content and our own writes read back are neither sent
+        // nor made the current clip (M14, D27).
+        if let clip::Local::Copy(content, hash) = local {
             self.send_local(content, hash);
         }
         slow
@@ -401,6 +442,8 @@ impl ControllerInner {
         let inner = self.clone();
         match content {
             clip::Content::Text(text) => {
+                // The current clip, whether or not anyone is online (§8).
+                self.current.local(&*node, ClipPayload::Text { text: text.clone() }, &hash);
                 runtime().spawn(async move {
                     match node.broadcast_text(text.clone()).await {
                         Ok(()) => {
@@ -421,6 +464,11 @@ impl ControllerInner {
                         return;
                     }
                 };
+                self.current.local(
+                    &*node,
+                    ClipPayload::Image { format: "png".into(), width, height, data: png.clone() },
+                    &hash,
+                );
                 runtime().spawn(async move {
                     match node.broadcast_image("png".into(), width, height, png.clone()).await {
                         Ok(()) => {
@@ -473,6 +521,7 @@ fn build_controller(app: &AppHandle) -> anyhow::Result<Controller> {
         peers: StdMutex::new(Peers::default()),
         toast: StdMutex::new(None),
         host: clip::Host::default(),
+        current: current::Current::default(),
         recent: StdMutex::new((None, recent::Recent::default())),
         perm: StdMutex::new(perm::initial()),
         changed,
@@ -493,6 +542,8 @@ fn build_controller(app: &AppHandle) -> anyhow::Result<Controller> {
         runtime().spawn(async move {
             while let Some(Started { generation, mut events }) = started_rx.recv().await {
                 inner.peers.lock().unwrap().reset(generation);
+                // A new node starts with no current clip.
+                inner.current.reset();
                 {
                     // New or other group: the recent list starts empty (§5.7
                     // step 4, D17). A restart in the same group keeps it.
@@ -698,7 +749,11 @@ fn dismiss_toast(id: u64, ctrl: State<'_, Controller>) {
 /// Sync switch (D11): off = paused. Persisted before it takes effect.
 #[tauri::command]
 async fn set_sync_enabled(enabled: bool, ctrl: State<'_, Controller>) -> Result<(), String> {
-    ctrl.inner.group.set_paused(!enabled).await.map_err(code_of)
+    ctrl.inner.group.set_paused(!enabled).await.map_err(code_of)?;
+    if !enabled {
+        ctrl.inner.current.reset();
+    }
+    Ok(())
 }
 
 /// Write a recent item back to this machine's clipboard only (D10): the

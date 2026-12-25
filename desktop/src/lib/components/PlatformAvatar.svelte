@@ -6,10 +6,14 @@
   import win from "$lib/icons/platform-windows.svg";
   import win24 from "$lib/icons/platform-windows-24.svg";
   import android from "$lib/icons/platform-android.svg";
+  import ios from "$lib/icons/platform-ios.svg";
   import type { Platform } from "$lib/ui";
   let { platform, size = 36 }: { platform: Platform; size?: 36 | 44 } = $props();
-  const kind = $derived(platform === "macos" ? "macos" : platform === "windows" ? "windows" : platform === "android" ? "android" : "other");
-  const src = $derived(kind === "macos" ? mac : kind === "android" ? android : size === 44 ? win24 : win);
+  const known = ["macos", "windows", "android", "ios"];
+  const kind = $derived(known.includes(platform) ? platform : "other");
+  const src = $derived(
+    kind === "macos" ? mac : kind === "android" ? android : kind === "ios" ? ios : size === 44 ? win24 : win,
+  );
   const icon = $derived(size === 44 ? 24.444 : 20);
 </script>
 
@@ -27,5 +31,6 @@
   .macos { background: var(--platform-macos-bg); }
   .windows { background: var(--platform-windows-bg); }
   .android { background: var(--platform-android-bg); }
+  .ios { background: var(--platform-ios-bg); }
   .other { background: var(--bg-subtle); }
 </style>

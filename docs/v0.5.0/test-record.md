@@ -230,3 +230,18 @@ PROBE reader_decoded ok 64x48
 | `xcodebuild -scheme LocalClipiOS -destination 'generic/platform=iOS Simulator' build`、`-scheme LocalClipMac build` | 都 BUILD SUCCEEDED |
 | CI `android-libs`：三个 ABI 的 `.so` 用 `llvm-nm -D` 检查 | 10 个 v0.5.0 JNI 函数都在，没有 `nativeAddTestPeer` |
 | 下载的 `.so` 里的家目录路径（macOS 和 Linux 两种前缀） | 0 处 |
+
+## T5 桌面 v0.5.0
+
+- 版本号 0.5.0（`package.json`、`package-lock.json`、`tauri.conf.json`、`Cargo.toml`）。README 里带版本号的产物名留到 T12 文档同步时改。
+- 「当前这一条」、敏感跳过、敏感写入、大图读取的实现见 plan §8「实现（T5）」。平台头像新增 iOS（手机外形，用设计系统里已有的 `--platform-ios` 颜色）。
+- 没有在本机启动桌面 App 和 CLI 对测：这台开发机上已有桌面 App 的组和钥匙串条目，调试启动会改写它们。改为进程内端到端测试（真实的核心节点，由桌面的 `Current` 驱动；另一个节点扮演手机，经回环直连），覆盖小文本内联取回和超过 16 MiB 的图片经剪贴板读取取回。真机上 CLI / 手机对桌面的拉取放进手动测试清单。
+- 大图读取最初在 debug 构建里要 2.6 秒，超过核心的 2 秒上限被判「无法提供」：重新编码改用快速压缩、归一化哈希改成分块计算、dev / test 构建对图片和 SHA-256 依赖开最高优化后降到约 0.5 秒。
+
+| 命令 | 结果 |
+|---|---|
+| `cd desktop/src-tauri && cargo test` | 64 passed, 7 ignored（新增：`current` 的记录、敏感不记录、读取只答同一条、重置；`classify_local` 的读回、敏感不读；分块哈希和逐像素一致；手机拉取桌面的端到端测试） |
+| `cargo test -- --ignored clipboard_sensitive --test-threads=1`（本机真实剪贴板，短时，结束后恢复原内容） | 1 passed：带敏感标记写入后被识别为敏感、不读内容；普通写入不算敏感 |
+| `cd desktop && npm run check && npm test` | 0 errors（1 条已有的 tsconfig 警告）；8 passed |
+| `cargo build --release` | 通过；`cargo tree -e features,no-dev` 里没有 `test-support`（带 dev 依赖时有 1 处，检查有效） |
+| Windows 敏感标记代码：同样依赖的独立 crate 对 `x86_64-pc-windows-msvc` 做 `cargo check` | 通过；Windows 上的编译和真实剪贴板测试由 CI 的 desktop (windows-latest) 跑 |

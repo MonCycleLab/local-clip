@@ -448,6 +448,12 @@ char *lc_node_advertisement(LcNode*);
 - 敏感内容（M14）：读到剪贴板变化后先看敏感类型，敏感就不广播、不进最近列表、不进「当前这一条」，只记一条不含内容的 debug 日志。
 - 收到 `sensitive: true` 的内容（§5.5）：写入剪贴板时加上本平台的敏感标记，不进最近列表、不进「当前这一条」、日志不写正文。
 - 回答 `LatestRequest` 只读内存，不需要读剪贴板，所以 macOS 的剪贴板权限状态不影响摘要。
+- 实现（T5）：
+  - `desktop/src-tauri/src/current.rs` 记录「当前这一条」：本机复制调 `set_latest_local`（有没有设备在线都调），收到的内容写入成功后调 `set_latest_applied`（`age_ms = 0`，保留来源和版本），同时记下核心的哈希和桌面的归一化哈希，供大图读取时比对。暂停在 `RealOps::set_paused` 里 `invalidate_latest`；换组是新节点，存储本来就是空的。
+  - 剪贴板变化先只读类型列表看敏感标记（macOS 的 Concealed / Transient；Windows 的 `ExcludeClipboardContentFromMonitorProcessing`、`CanIncludeInClipboardHistory = 0`），有标记或读标记出错就不读内容（`clip::classify_local`）。读类型不读内容，不会触发 macOS 的粘贴提示。
+  - 收到 `sensitive: true` 时用 arboard 的 `exclude_from_history`（macOS 写 `ConcealedType`）/ `exclude_from_monitoring`（Windows）写入。
+  - 大图读取：现读剪贴板，归一化哈希一致时用快速压缩重新编成 PNG 交给核心（要在核心的 2 秒内答完）；有敏感标记、macOS 权限不是允许、或内容已变都回「无法提供」。
+  - 归一化图片哈希改成按 64 KiB 块喂给 SHA-256（结果和逐像素相同，有单测对照），省掉逐像素调用的开销；桌面的 dev / test 构建对图片和 SHA-256 相关的依赖开最高优化，端到端测试在 debug 构建里也能在 2 秒内答完大图读取。
 
 ---
 
