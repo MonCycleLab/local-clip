@@ -5,7 +5,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
-import androidx.compose.ui.test.hasClickLabel
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -104,7 +106,7 @@ class AppScreenTest {
         rule.onNodeWithText("2 min ago").assertIsDisplayed()
         rule.onNodeWithText("Synced").assertIsDisplayed()
         rule.onNodeWithTag("capsule").performClick()
-        rule.onNode(hasClickLabel("Copy")).performClick()
+        rule.onNode(clickLabel("Copy")).performClick()
         assertEquals(listOf("sync", "copy"), calls)
     }
 
@@ -174,7 +176,7 @@ class AppScreenTest {
         rule.onNodeWithText("This device").assertIsDisplayed()
         rule.onNodeWithText("Copy code").performClick()
         rule.onNodeWithText("Studio PC").assertIsDisplayed()
-        rule.onAllNodes(hasClickLabel("More"))[1].performClick()
+        rule.onAllNodes(clickLabel("More"))[1].performClick()
         rule.onNodeWithText("Stop syncing with Studio PC?").assertIsDisplayed()
         rule.onNodeWithText("Stop syncing").performClick()
         assertEquals(listOf("copyCode", "block:win-1"), calls)
@@ -210,4 +212,7 @@ class AppScreenTest {
         rule.onNodeWithText("Save").performClick()
         assertEquals(listOf("rename:Pixel"), calls)
     }
+
+    private fun clickLabel(label: String) =
+        SemanticsMatcher("click label $label") { it.config.getOrNull(SemanticsActions.OnClick)?.label == label }
 }
