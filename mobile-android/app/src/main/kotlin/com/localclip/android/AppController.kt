@@ -2,6 +2,7 @@ package com.localclip.android
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Build
@@ -9,6 +10,7 @@ import android.provider.Settings
 import android.util.Log
 import com.localclip.android.clip.AndroidClipboard
 import com.localclip.android.clip.ClipboardPort
+import com.localclip.android.core.Clip
 import com.localclip.android.core.CoreApi
 import com.localclip.android.core.CoreEvent
 import com.localclip.android.core.NativeCore
@@ -49,10 +51,12 @@ data class AppUi(
     val peers: List<Peer> = emptyList(),
     /** The stored code couldn't be read: back to joining, never a new code (plan §6.5). */
     val secretLost: Boolean = false,
+    /** Wi‑Fi (or Ethernet) is the active network; drives the "Not on Wi‑Fi" row. */
+    val onWifi: Boolean = true,
 ) {
     data class Peer(val deviceId: String, val name: String, val platform: String)
 
-    override fun toString() = "AppUi(peers=${peers.size}, grouped=${groupCode != null}, secretLost=$secretLost)"
+    override fun toString() = "AppUi(peers=${peers.size}, grouped=${groupCode != null}, secretLost=$secretLost, onWifi=$onWifi)"
 }
 
 /**
@@ -76,6 +80,7 @@ class AppController(
     private var syncedThisSession = false
     private var pollJob: Job? = null
     private var multicast: WifiManager.MulticastLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var secret: GroupSecret? = null
     private val online = linkedMapOf<String, AppUi.Peer>()
 
@@ -102,6 +107,7 @@ class AppController(
         foreground = true
         foregroundAtMs = System.currentTimeMillis()
         syncedThisSession = false
+        watchNetwork()
         scope.launch { startNode() }
     }
 
@@ -121,6 +127,7 @@ class AppController(
         foreground = false
         focused = false
         engine.onBackground()
+        unwatchNetwork()
         scope.launch { stopNode() }
     }
 
@@ -133,6 +140,15 @@ class AppController(
     fun chooseRemote() = scope.launch { engine.chooseRemote() }
     fun chooseLocal() = scope.launch { engine.chooseLocal() }
     fun sendSensitive() = scope.launch { engine.sendSensitive() }
+
+    /** Copy button on a recent card: back onto the clipboard as the app's own write. */
+    fun copyAgain(clip: Clip) = scope.launch { engine.copyAgain(clip) }
+
+    /** "Copy code": marked sensitive and taken as the app's own write, so it is never sent (D27). */
+    fun copyGroupCode() {
+        val code = secret?.code ?: return
+        scope.launch { engine.copyAgain(Clip.Text(code), sensitive = true) }
+    }
 
     // ---- group ----
 
@@ -162,6 +178,19 @@ class AppController(
         saveState()
         engine.reset()
         _ui.update { it.copy(groupCode = code, secretLost = false, peers = emptyList()) }
+        scope.launch {
+            stopNode()
+            if (foreground) startNode()
+        }
+    }
+
+    /** Settings: new device name; peers see it after the node restarts. */
+    fun rename(name: String) {
+        val n = name.trim().take(MAX_NAME)
+        if (n.isEmpty() || n == state.deviceName) return
+        state = state.copy(deviceName = n)
+        saveState()
+        _ui.update { it.copy(deviceName = n) }
         scope.launch {
             stopNode()
             if (foreground) startNode()
@@ -252,6 +281,27 @@ class AppController(
         return caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
     }
 
+    private fun watchNetwork() {
+        val cm = context.getSystemService(ConnectivityManager::class.java) ?: return
+        _ui.update { it.copy(onWifi = onWifi()) }
+        if (networkCallback != null) return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                val wifi = caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+                _ui.update { it.copy(onWifi = wifi) }
+            }
+
+            override fun onLost(network: Network) = _ui.update { it.copy(onWifi = false) }
+        }
+        runCatching { cm.registerDefaultNetworkCallback(cb) }.onSuccess { networkCallback = cb }
+    }
+
+    private fun unwatchNetwork() {
+        val cb = networkCallback ?: return
+        networkCallback = null
+        runCatching { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(cb) }
+    }
+
     private fun acquireMulticast() {
         if (multicast?.isHeld == true) return
         val wifi = context.applicationContext.getSystemService(WifiManager::class.java) ?: return
@@ -303,5 +353,6 @@ class AppController(
 
     private companion object {
         const val TAG = "LocalClip"
+        const val MAX_NAME = 64
     }
 }

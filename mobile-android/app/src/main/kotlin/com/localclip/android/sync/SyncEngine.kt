@@ -278,6 +278,15 @@ class SyncEngine(
         _ui.update { it.copy(choice = null, sensitive = null, capsule = Capsule.Idle) }
     }
 
+    /**
+     * Copy button on a recent card: write [clip] again as the app's own write,
+     * so the next sync doesn't take it for a new local copy and send it back.
+     */
+    suspend fun copyAgain(clip: Clip, sensitive: Boolean = false) = mutex.withLock {
+        val w = write(clip, sensitive) ?: return@withLock
+        w.marker?.let { host.saveSyncState(host.syncState().copy(localMarkerHandled = it)) }
+    }
+
     /** New or joined group: nothing pending carries over. */
     fun reset() {
         onBackground()

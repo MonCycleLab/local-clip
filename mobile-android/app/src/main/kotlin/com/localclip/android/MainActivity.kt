@@ -3,9 +3,9 @@ package com.localclip.android
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
+import androidx.activity.enableEdgeToEdge
 import com.localclip.android.ui.AppScreen
+import com.localclip.android.ui.theme.LocalClipTheme
 
 /**
  * Plan §5.1 / §7.3: node up in onStart, sync on the first window focus
@@ -15,11 +15,10 @@ class MainActivity : ComponentActivity() {
     private val controller by lazy { (application as LocalClipApp).controller }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                Surface { AppScreen(controller) }
-            }
+            LocalClipTheme { AppScreen(controller) }
         }
     }
 

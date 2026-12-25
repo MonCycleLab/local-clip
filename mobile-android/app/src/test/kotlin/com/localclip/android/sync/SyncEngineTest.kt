@@ -59,6 +59,17 @@ class SyncEngineTest {
     }
 
     @Test
+    fun copy_again_is_an_own_write_not_a_new_local_copy() {
+        runBlocking { engine.copyAgain(Clip.Text("427315"), sensitive = true) }
+        assertEquals(listOf(Clip.Text("427315") to true), clipboard.writes)
+        assertEquals(clipboard.markerValue, host.state.localMarkerHandled)
+        core.decision = { """{"decision":"up_to_date"}""" }
+        sync()
+        assertEquals("unchanged", core.lastInput!!["local"]!!.jsonObject["state"]!!.jsonPrimitive.content)
+        assertTrue(core.broadcasts.isEmpty())
+    }
+
+    @Test
     fun send_local_sets_latest_and_advances_only_when_written() {
         clipboard.copy(Clip.Text("phone"), at = 5)
         core.decision = { """{"decision":"send_local"}""" }
