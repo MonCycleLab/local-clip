@@ -2,46 +2,44 @@ import SwiftUI
 import UIKit
 import LocalClipKit
 
+/// Plan §5.1 / §6: node and sync only while active; on background the node
+/// shuts down inside a background task so its service is withdrawn.
 @main
 struct LocalClipiOSApp: App {
     @Environment(\.scenePhase) private var scenePhase
-
-    @StateObject private var state: AppState
-    private let provider: iOSClipboardProvider
+    @StateObject private var controller: PhoneController
 
     init() {
-        let provider = iOSClipboardProvider()
-        self.provider = provider
-        let deviceName = UIDevice.current.name  // e.g. "John's iPhone"
-
-        // App Group identifier: shared between the main app and the Share
-        // Extension so both can read the same group code (Keychain Access
-        // Group) and queue file (App Group container).
-        let appGroup = "group.com.localclip.shared"
-        let sharedDefaults = UserDefaults(suiteName: appGroup) ?? .standard
-
-        _state = StateObject(wrappedValue: AppState(
-            clipboard: provider,
-            defaultDeviceName: deviceName,
-            sharedDefaults: sharedDefaults,
-            keychainAccessGroup: appGroup
+        LocalClipCore.initLogging()
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
+        _controller = StateObject(wrappedValue: PhoneController(
+            pasteboard: SystemPasteboard(),
+            deviceName: UIDevice.current.name,
+            appVersion: version
         ))
     }
 
     var body: some Scene {
         WindowGroup {
-            ContentView()
-                .environmentObject(state)
-                .onChange(of: scenePhase) { phase in
-                    // iOS-16-compatible single-arg onChange. The user came
-                    // back to the app — there may be a clip change we missed
-                    // while backgrounded, and there may be Share Extension
-                    // entries waiting in the App Group queue to be broadcast.
-                    if phase == .active {
-                        provider.recheck()
-                        state.drainSharedQueue()
-                    }
+            PhoneRootView()
+                .environmentObject(controller)
+                .environmentObject(controller.engine)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            switch phase {
+            case .active:
+                controller.enterForeground()
+            case .background:
+                var task = UIBackgroundTaskIdentifier.invalid
+                task = UIApplication.shared.beginBackgroundTask(withName: "localclip.shutdown") {
+                    UIApplication.shared.endBackgroundTask(task)
                 }
+                controller.enterBackground {
+                    DispatchQueue.main.async { UIApplication.shared.endBackgroundTask(task) }
+                }
+            default:
+                break
+            }
         }
     }
 }

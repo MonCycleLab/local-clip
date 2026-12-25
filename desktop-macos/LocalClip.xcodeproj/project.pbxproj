@@ -11,11 +11,11 @@
 		342FAC2EDE1F25365E53FC2E /* LocalClipShare.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 249D67BB07FEA2F44762A6CA /* LocalClipShare.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		5382CD1DB2009EA443333217 /* LocalClipKit in Frameworks */ = {isa = PBXBuildFile; productRef = D356BEF93A620B6A7FCB57C8 /* LocalClipKit */; };
 		5D4DDBB01A813AE215BDD809 /* LocalClipMacApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D60EC2C3FD9AFB43E5FE95F /* LocalClipMacApp.swift */; };
+		AC635A78F977DC4567D4F47D /* PhoneRootView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 142C9AED1002B27DB7575C5E /* PhoneRootView.swift */; };
 		B666BAA72638B3FA14BBB80A /* MacClipboardProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7283D26F6B1ABBA278516908 /* MacClipboardProvider.swift */; };
 		C1309DE59D60BDD9F7E9FFE6 /* LocalClipKit in Frameworks */ = {isa = PBXBuildFile; productRef = DBEB57AF5ED01C0541BDBA99 /* LocalClipKit */; };
 		D670D48BC8DFC4AB5593A8E1 /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9307DE20840D15BC327CB137 /* ShareViewController.swift */; };
 		E88CA1951E8C66B030AA261C /* LocalClipKit in Frameworks */ = {isa = PBXBuildFile; productRef = B091D5C4A956ADB3F823F46D /* LocalClipKit */; };
-		FE344FD7F6C828BAF543B68E /* iOSClipboardProvider.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E248193E761D30BBBD38ED8 /* iOSClipboardProvider.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -44,10 +44,10 @@
 
 /* Begin PBXFileReference section */
 		0D60EC2C3FD9AFB43E5FE95F /* LocalClipMacApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalClipMacApp.swift; sourceTree = "<group>"; };
+		142C9AED1002B27DB7575C5E /* PhoneRootView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRootView.swift; sourceTree = "<group>"; };
 		249D67BB07FEA2F44762A6CA /* LocalClipShare.appex */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = "wrapper.app-extension"; path = LocalClipShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		33968AF0244030A96FF32776 /* LocalClipKit */ = {isa = PBXFileReference; lastKnownFileType = folder; name = LocalClipKit; path = LocalClipKit; sourceTree = SOURCE_ROOT; };
 		529D81F0BF6AF404607EC305 /* LocalClipiOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = LocalClipiOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
-		5E248193E761D30BBBD38ED8 /* iOSClipboardProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSClipboardProvider.swift; sourceTree = "<group>"; };
 		7283D26F6B1ABBA278516908 /* MacClipboardProvider.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MacClipboardProvider.swift; sourceTree = "<group>"; };
 		7E6420066E41AEA6610B5F4B /* LocalClipMac.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = LocalClipMac.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		9307DE20840D15BC327CB137 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareViewController.swift; sourceTree = "<group>"; };
@@ -114,8 +114,8 @@
 		CD2F8FE521F71353657E66B1 /* LocalClipiOS */ = {
 			isa = PBXGroup;
 			children = (
-				5E248193E761D30BBBD38ED8 /* iOSClipboardProvider.swift */,
 				F30EAE1D731E6FEFBB057913 /* LocalClipiOSApp.swift */,
+				142C9AED1002B27DB7575C5E /* PhoneRootView.swift */,
 			);
 			path = LocalClipiOS;
 			sourceTree = "<group>";
@@ -206,7 +206,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1430;
+				LastUpgradeCheck = 1600;
 				TargetAttributes = {
 					7188A631D93F41AFC0822E35 = {
 						DevelopmentTeam = "";
@@ -240,8 +240,8 @@
 			projectRoot = "";
 			targets = (
 				B95B1191199173290CC8D642 /* LocalClipMac */,
-				7188A631D93F41AFC0822E35 /* LocalClipShare */,
 				C991F4DC8A46868DFBA9EFC8 /* LocalClipiOS */,
+				7188A631D93F41AFC0822E35 /* LocalClipShare */,
 			);
 		};
 /* End PBXProject section */
@@ -252,7 +252,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				2840B16509B0FD324C5047FB /* LocalClipiOSApp.swift in Sources */,
-				FE344FD7F6C828BAF543B68E /* iOSClipboardProvider.swift in Sources */,
+				AC635A78F977DC4567D4F47D /* PhoneRootView.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -290,14 +290,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LocalClipiOS/LocalClipiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 0.4.0;
+				CURRENT_PROJECT_VERSION = 0.5.0;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LocalClipiOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.0;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.localclip.ios;
 				PRODUCT_NAME = LocalClip;
 				SDKROOT = iphoneos;
@@ -329,7 +329,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = LocalClipShare/LocalClipShare.entitlements;
-				CURRENT_PROJECT_VERSION = 0.4.0;
+				CURRENT_PROJECT_VERSION = 0.5.0;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LocalClipShare/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -337,7 +337,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.4.0;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.localclip.ios.share;
 				PRODUCT_NAME = LocalClipShare;
 				SDKROOT = iphoneos;
@@ -400,7 +400,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
@@ -418,14 +418,14 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_ENTITLEMENTS = LocalClipiOS/LocalClipiOS.entitlements;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 0.4.0;
+				CURRENT_PROJECT_VERSION = 0.5.0;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LocalClipiOS/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.4.0;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.localclip.ios;
 				PRODUCT_NAME = LocalClip;
 				SDKROOT = iphoneos;
@@ -437,7 +437,7 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = LocalClipShare/LocalClipShare.entitlements;
-				CURRENT_PROJECT_VERSION = 0.4.0;
+				CURRENT_PROJECT_VERSION = 0.5.0;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = LocalClipShare/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -445,7 +445,7 @@
 					"@executable_path/Frameworks",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 0.4.0;
+				MARKETING_VERSION = 0.5.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.localclip.ios.share;
 				PRODUCT_NAME = LocalClipShare;
 				SDKROOT = iphoneos;
@@ -522,7 +522,7 @@
 				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
-				IPHONEOS_DEPLOYMENT_TARGET = 16.0;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
 				MACOSX_DEPLOYMENT_TARGET = 13.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;

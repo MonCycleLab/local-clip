@@ -58,6 +58,8 @@ class SyncEngine(
     private val io: CoroutineDispatcher,
 ) {
     private val mutex = Mutex()
+    /** A sync or a user action is using the node (it must not be freed). */
+    val isBusy: Boolean get() = mutex.isLocked
     private val _ui = MutableStateFlow(SyncUi())
     val ui: StateFlow<SyncUi> = _ui
 

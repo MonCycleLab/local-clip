@@ -19,7 +19,7 @@ options:
   bundleIdPrefix: com.localclip
   deploymentTarget:
     macOS: "13.0"
-    iOS: "16.0"
+    iOS: "17.0"
   createIntermediateGroups: true
 
 settings:
@@ -72,8 +72,8 @@ targets:
         CODE_SIGN_ENTITLEMENTS: LocalClipiOS/LocalClipiOS.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"   # iPhone + iPad
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "0.4.0"
+        MARKETING_VERSION: "0.5.0"
+        CURRENT_PROJECT_VERSION: "0.5.0"
     dependencies:
       - package: LocalClipKit
       - target: LocalClipShare
@@ -91,7 +91,7 @@ targets:
         INFOPLIST_FILE: LocalClipShare/Info.plist
         CODE_SIGN_ENTITLEMENTS: LocalClipShare/LocalClipShare.entitlements
         GENERATE_INFOPLIST_FILE: NO
-        MARKETING_VERSION: "0.4.0"
-        CURRENT_PROJECT_VERSION: "0.4.0"
+        MARKETING_VERSION: "0.5.0"
+        CURRENT_PROJECT_VERSION: "0.5.0"
     dependencies:
       - package: LocalClipKit

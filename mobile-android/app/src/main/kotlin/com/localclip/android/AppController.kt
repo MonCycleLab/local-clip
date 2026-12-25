@@ -205,6 +205,9 @@ class AppController(
         val h = handle
         if (h == 0L) return@withLock
         handle = 0L
+        // Calls already on their way to the core finish first (pull and
+        // fetch have deadlines, a send waits at most about 2 s).
+        while (engine.isBusy) delay(50)
         pollJob?.cancel()
         pollJob = null
         online.clear()

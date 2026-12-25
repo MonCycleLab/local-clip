@@ -12,7 +12,7 @@ let package = Package(
     name: "LocalClipKit",
     platforms: [
         .macOS(.v13),
-        .iOS(.v16),
+        .iOS(.v17),
     ],
     products: [
         .library(name: "LocalClipKit", targets: ["LocalClipKit"]),
@@ -28,6 +28,13 @@ let package = Package(
             name: "LocalClipKit",
             dependencies: ["CLocalClip"],
             path: "Sources/LocalClipKit"
+        ),
+        // Phone sync logic over fakes and two in-process core nodes
+        // (scripts/run_ios_tests.sh runs them on an iOS simulator).
+        .testTarget(
+            name: "LocalClipKitTests",
+            dependencies: ["LocalClipKit"],
+            path: "Tests/LocalClipKitTests"
         ),
     ]
 )
