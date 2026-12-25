@@ -38,6 +38,12 @@ jobs:
                ':!*.lock' ':!**/package-lock.json'; then
             echo "::error::private IPv4 address in a tracked file (see above)"; exit 1
           fi
+      # docs/06-protocol-spec.md: the group code and fingerprint never go into
+      # logs. Scans Android (Kotlin), Apple (Swift) and Rust log calls.
+      - name: No group code or fingerprint in log calls
+        run: |
+          scripts/check_no_secret_logs.sh --self-test
+          scripts/check_no_secret_logs.sh
 
   core:
     strategy:

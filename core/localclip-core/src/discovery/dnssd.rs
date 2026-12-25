@@ -170,7 +170,7 @@ impl Tracker {
                 }
             }
             Observed::Error { code } => {
-                debug!(code, "dns_sd: callback error");
+                debug!(err = code, "dns_sd: callback error");
                 vec![]
             }
         }

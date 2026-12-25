@@ -185,3 +185,16 @@ PROBE reader_decoded ok 64x48
 | `scripts/probes/run_ios_dnssd_probe.sh sim <UDID>`（T0 原模式回归） | PASS |
 
 模拟器用完已关闭并删除。真机上的本地网络权限弹窗、拒绝后的 `DiscoveryDenied`、切到外部发现，仍在 manual-test-checklist 里统一验证。
+
+## 必修：日志不打组码和组指纹
+
+- 问题：Android `LocalClipController.kt` 在启动完成时用 `Log.i` 把组码打进 logcat，违反 docs/06-protocol-spec.md「组码和 `gfp` 不写日志」。已删掉组码，只留设备名和 id。
+- 新增检查 `scripts/check_no_secret_logs.sh`：扫描所有 Kotlin（`Log.*` / `println` / `Timber`）、Swift（`print` / `NSLog` / `os_log` / `Logger`）和 Rust `tracing` 宏，单行里出现组码、组指纹、`gfp`、PSK 类变量的插值就失败。`--self-test` 用 8 条已知违规行和 3 条正常行验证规则本身。CI 的 `no-personal-paths` job 里两步都跑，所以 Android 和 iOS 将来的 Compose / SwiftUI 重写也在检查范围内。
+- 顺带把 `dnssd.rs` 里名为 `code` 的错误码日志字段改成 `err`，避免和规则冲突（它是 `dns_sd` 错误码，不是组码）。
+- iOS / macOS：所有 Swift 日志调用都看过，只有 `AppState.swift` 打启动失败的错误和探针的 `PROBE` 行，都不含组码。Rust 核心、桌面没有日志带组码或指纹；`NodeConfig` 有 `Debug`，但没有地方把它打进日志。
+
+| 命令 | 结果 |
+|---|---|
+| `scripts/check_no_secret_logs.sh`（修复前） | 失败，指出 `LocalClipController.kt:109` |
+| `scripts/check_no_secret_logs.sh --self-test` | 8/8 条违规行被抓到，0 误报 |
+| `scripts/check_no_secret_logs.sh`（修复后） | PASS |

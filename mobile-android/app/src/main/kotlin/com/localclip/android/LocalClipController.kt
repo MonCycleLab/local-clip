@@ -104,9 +104,9 @@ object LocalClipController {
         acquireMulticastLock()
         startNode()
         registerClipListener()
-        // Debug aid (debug builds): surfaces the group code in logcat so the
-        // dev smoke can join the same group. Harmless for a 6-digit LAN code.
-        Log.i(TAG, "ready device=$deviceName id=$deviceId code=$groupCode")
+        // Never log the group code or fingerprint (docs/06-protocol-spec.md;
+        // scripts/check_no_secret_logs.sh enforces it).
+        Log.i(TAG, "ready device=$deviceName id=$deviceId")
     }
 
     private fun securePrefs() = EncryptedSharedPreferences.create(
