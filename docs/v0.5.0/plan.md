@@ -437,6 +437,15 @@ char *lc_node_advertisement(LcNode*);
 - 不在 Wi‑Fi：`ConnectivityManager` 的网络回调里没有 `TRANSPORT_WIFI`（或 `TRANSPORT_ETHERNET`）→ 不可用（不在 Wi‑Fi）。
 - 发现继续用 `mdns-sd`。
 
+### 7.5 实现（T6）
+- 结构：`core/`（`CoreApi` 接口和 JNI 实现、桥接 JSON 的解析）、`clip/`（`ClipboardPort` 接口和 `AndroidClipboard`）、`store/`（`KeystoreSecretStore`、`StateStore`）、`sync/`（`SyncEngine`、胶囊状态）、`AppController`（生命周期、节点、事件）。测试替换 `CoreApi`、`ClipboardPort` 和宿主接口。
+- 生命周期：`onStart` 起节点（`dial_all`，同时拿 MulticastLock），`onWindowFocusChanged(true)` 时每次前台只自动同步一次，截止时间从 `onStart` 算起 2.5 秒；`onStop` 丢掉内存里的敏感内容、二选一和缓冲，释放节点和 MulticastLock。
+- **本机来源的候选不参与判断**：拉取和实时缓冲里 `source` 等于本机 id 的候选在 `decide` 之前去掉。手机发出后拿不到自己这条的 `source_seq`，没法记进 `remote_applied`；而本机来源的内容对手机永远不是新内容（§5.2 第 8 步的「发出的版本 → remote_applied」在 Android 上因此不记，只推进本机标记）。
+- 写入后读不回描述时间戳（没有焦点）时，记下写入内容的哈希；下次读到同样的内容就当作自己写的，只推进标记，不发回去。
+- 读本应用 `FileProvider` 的图片时原样取字节（和写入的 PNG 同一个哈希），其他来源的图片解码后重新编成 PNG。
+- 同一轮里本机标记连续变化，最多重来 3 轮，之后胶囊回到空闲，点一下再试。
+- 依赖版本：AGP 8.7.3、Kotlin 2.0.20、Compose BOM 2024.12.01，配合 compileSdk 35 和 CI 的 Gradle 8.9；`kotlinx-serialization` 解析 JSON。
+
 ---
 
 ## 8. 桌面配合（v0.5.0）

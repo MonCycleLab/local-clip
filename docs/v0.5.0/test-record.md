@@ -245,3 +245,31 @@ PROBE reader_decoded ok 64x48
 | `cd desktop && npm run check && npm test` | 0 errors（1 条已有的 tsconfig 警告）；8 passed |
 | `cargo build --release` | 通过；`cargo tree -e features,no-dev` 里没有 `test-support`（带 dev 依赖时有 1 处，检查有效） |
 | Windows 敏感标记代码：同样依赖的独立 crate 对 `x86_64-pc-windows-msvc` 做 `cargo check` | 通过；Windows 上的编译和真实剪贴板测试由 CI 的 desktop (windows-latest) 跑 |
+
+## T6 Android：清理、存储、生命周期、剪贴板、前台同步
+
+- 实现见 plan §7.5。删掉无障碍服务、前台服务、`security-crypto` 和对应的清单项；清单只剩网络和组播权限、`MainActivity`、`FileProvider`。界面是能用的最小版本，按设计稿的界面在 T7。
+- 本机没有 Android 工具链，编译和全部测试在 CI 的 `android` job 上跑（Gradle 8.9、JDK 17、x86_64 API 34 模拟器）。
+- 单元测试（JVM，`testDebugUnitTest`）：`SyncEngine` 的各个分支（收、发、发出 0 台不推进、敏感跳过和点发送、复核失败重来、`gone` 重来、太大和无法提供、二选一两种选法、拉取中的实时消息作候选和未选中只记录、空闲时的实时消息、自己写入不回发、不在 Wi‑Fi、失去焦点放弃、本机来源候选去掉）；`StateStore` 的往返、原子写入和字段；桥接 JSON 的解析。
+- 模拟器测试：App 的测试构建带 CI 现编的 `test-support` 版 JNI 库。`ForegroundSyncTest` 用真实核心，对端是同进程里的第二个节点，经 `nativeAddTestPeer` 直连；剪贴板用假实现。覆盖：收、发且对端能拉到手机这条、敏感跳过和发送（对端不能当最新拉到）、入组前内容不发、不回发、两边都变按时间、2 秒内让用户选、空闲时的实时消息。手机 id 排在对端之后，靠 `dial_all` 在截止时间内连上。`CliPeerTest` 经 `10.0.2.2` 连宿主机 CLI：拉到 CLI 当前的内容，再发一条，脚本检查 CLI 收到。`SecretStoreTest` 用真实 Keystore：往返、密文里没有组码、改坏后读为「读不出」、删除。
+- v1 CLI 不配对由 core job 的 `smoke_v1_incompatible.sh` 覆盖；拉取进行中收到实时消息由单元测试覆盖（模拟器上很难稳定地卡在拉取中途）。
+- 发布构建检查：发布 APK 里的 `.so`（提交的 jniLibs）用 `llvm-nm -D` 确认没有 `nativeAddTestPeer`。debug 和发布 APK 作为 artifact `android-apks` 保留 14 天。
+- 第一次 CI：编译和单元测试通过，模拟器 9 个测试里 8 个通过，CLI 检查通过。失败的是「手机更新」那一半：测试把手机的复制时间设在未来，核心按设计不信任未来的时间而让用户选。测试改成让对端那条变旧。
+
+## 必修：日志不打剪贴板内容
+
+- `scripts/check_no_secret_logs.sh` 扩到剪贴板内容：Kotlin、Swift、Rust 的日志调用里插值了名为 text、data、png、bytes（Rust 里 `bytes` 通常是字节数，不算）、rgba、item、payload、clip、content、json、image 等变量就失败；`.length`、`.size`、`.len()`、`.count` 这类长度和计数可以打。字段名本身（`bytes = data.len()`）不算，看它的值。`--self-test` 新增 10 条违规行和 7 条正常行。
+- Android：旧 `LocalClipController.kt` 的两处（打出事件 JSON 的 `bad event json`、打出剪贴板项的 `item=`）随 T6 重写删除。用新规则扫旧文件能抓到这两行。新代码只打异常类名和状态。
+- Rust 核心和桌面：新规则扫描通过；多行的日志调用另外逐个看过（核心只有 `node starting` 一处，不含内容）；没有日志用 `{:?}` / `?` 打事件、消息或内容。桌面打的是字节数和耗时。
+- iOS / macOS：Swift 里只有 `AppState.swift` 打启动失败的错误，以及探针的 `PROBE` 行（探针自己写入的固定测试字符串），都不含用户的剪贴板内容。
+- 调试 CLI `localclip` 把收到的内容打到标准输出（`[clip from …] …`），这是它作为调试工具的用途，不是日志，不在规则范围内。
+
+| 命令 | 结果 |
+|---|---|
+| `scripts/check_no_secret_logs.sh --self-test` | 组码 8/8 抓到、0 误报；剪贴板内容 10/10 抓到、0 误报 |
+| 新规则扫 T5 提交里的 `LocalClipController.kt` | 抓到第 271、320 行 |
+| `scripts/check_no_secret_logs.sh` | PASS |
+
+## T5 补充：Windows 上的端到端测试
+
+- CI 的 desktop (windows-latest) 上 `phone_pulls_and_fetches_the_desktop_clip` 失败：桌面 0.84 秒就答了读取，但手机端 10 秒内没取到 17 MiB 的帧（debug 构建里帧加解密和 JSON 太慢）。dev / test 构建对 `chacha20poly1305`、`chacha20`、`poly1305`、`base64`、`serde_json` 也开最高优化，测试的取回时限放到 30 秒（只是测试；核心的 2 秒读取上限不变）。本机 `cargo test --lib`：64 passed, 7 ignored。
