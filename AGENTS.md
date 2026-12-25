@@ -1,203 +1,158 @@
-# AGENTS.md — LocalClip 项目背景
+# AGENTS.md — LocalClip
 
-> 给在本仓库工作的 AI agent 的宏观背景。这是**稳定的项目说明**，不是某次会话的进度快照。
-> 具体"当前在做什么"看 git log 最新提交、`docs/phases/` 里各 Phase 的勾选状态、以及用户给的任务指令。
-
----
-
-## 0. 与用户协作的方式
-
-- **渐进式、不留尾巴**：每个 Phase 要从实际架构上做完整、自己验证通过再交付，不要做一半丢给用户。
-- **偏离计划时先判断"改后是否更好"**：更好就采用并**同步改 docs**；只是开发顺序问题就按 docs 走。
-- **docs/ 是真相源**。任何架构/决策问题先查 docs/。改了实现必须同步改 docs，保持一致，不能出现 docs 与代码冲突。
+给在本仓库工作的 AI agent 的长期规则：项目的技术要求，以及对 agent 的工作要求。这里不记录版本进度和临时状态；版本相关的内容都在 `docs/` 里（见第 1 节）。
 
 ---
 
-## 1. 这是什么 / 目标
+## 1. 对 agent 的要求
 
-**LocalClip** 是一个**跨平台局域网剪贴板同步工具**，覆盖 **Windows / macOS / Android / iOS** 四端。
+- **docs/ 是真相源**。架构和决策问题先查 `docs/`。改了实现就同步改文档，不能让文档和代码互相矛盾。
+- **当前在做什么，看版本文档**：每个版本的需求、技术方案、测试记录放在 `docs/v<版本>/`（通常有 `prd.md`、`plan.md`、`test-record.md`，需要真机验证时还有手动测试清单）。任务指令没说清时，以最新版本目录里的方案为准；`docs/01`–`08` 是跨版本的长期文档。
+- **渐进式，不留尾巴**：每一步都按实际架构做完整，自己验证通过再交付，不做一半交出去。
+- **偏离方案时先判断改后是否更好**：更好就采用，并同步改方案文档；只是开发顺序不同，就按方案走。
+- **文档里已定的技术决定不要擅自推翻**。确实需要改，先说明理由，确认后再同时改代码和文档。
 
-核心价值：同一 WiFi 下，把剪贴板内容（**文本 + 图像**）在用户**自己的设备组**内秒级自动同步。复制一个 URL / 密码 / 截图，在另一台设备直接粘贴。
+---
+
+## 2. 项目简介
+
+LocalClip 是一个开源的局域网剪贴板同步工具，覆盖 macOS、Windows、iOS、Android。同一局域网内，用户自己的设备组之间自动同步文本和图片。
 
 设计原则：
-1. **本地优先**：全程走 LAN，**不依赖任何云**，不出网。
-2. **零信任分组**：用 6 位数字"添加码"分组，组密钥从添加码派生；非同组设备扫到也解不开内容。多人同网各开各组，剪贴板不串。
-3. **无感**：桌面端后台自动；移动端在系统允许范围内尽量无感。
-4. **轻量原生**：避免 Electron 类全栈浏览器方案。
+1. **本地优先**：只走局域网，不依赖任何云服务，不收集遥测。
+2. **按组隔离**：用 6 位数字组码分组，组密钥由组码派生；不在同一组的设备即使发现了也解不开内容。
+3. **尽量无感**：在各平台系统允许的范围内自动同步。
+4. **轻量原生**：不用 Electron 这类自带完整浏览器的方案。
 
-明确**不做**：互联网穿透/跨网同步、云账户、完整剪贴板历史管理器、离线设备重连补传（OS 剪贴板无条目级时间戳）。详见 `docs/01-background.md` 和 `docs/08-risks.md`。
-
-目标用户：同时持有四类设备的个人；以及小型办公室（同事各自分组）。最终会作为**开源项目公开发布**。
+目标用户、非目标和取舍见 `docs/01-background.md`、`docs/02-requirements.md`、`docs/08-risks.md`。
 
 ---
 
-## 2. 架构
+## 3. 架构和技术栈
 
-**Rust 共享核心 + 各平台原生 UI。** 协议 / 加密 / mDNS 发现 / 传输 / 状态机只在 Rust 核心写一次（`core/localclip-core/`）；各端只负责 UI + 系统剪贴板读写 + 桥接核心。
+**Rust 共享核心 + 各平台宿主。** 协议、加密、发现、传输、状态机只在 Rust 核心（`core/localclip-core/`）里写一次；各平台宿主只负责界面、系统剪贴板读写、系统安全存储和调用核心。
 
-```
-        ┌─────────────────────────────────────────┐
-        │      core/localclip-core (Rust)          │
-        │  discovery(mDNS) · crypto(HKDF+ChaCha)   │
-        │  transport(TCP+AEAD) · node(状态机)       │
-        │  protocol(消息) · embed(事件JSON)         │
-        └─────────────────────────────────────────┘
-          ▲C ABI        ▲C ABI         ▲JNI       ▲同进程
-   localclip-ffi    localclip-ffi  localclip-jni  (直接链)
-          │             │              │            │
-      ┌───┴───┐    ┌────┴────┐    ┌────┴────┐  ┌────┴────┐
-      │ macOS │    │   iOS   │    │ Android │  │ Windows │
-      │SwiftUI│    │ SwiftUI │    │ Compose │  │Tauri+Sv │
-      └───────┘    └─────────┘    └─────────┘  └─────────┘
-```
+- 桌面（macOS、Windows）：同一个 Tauri 2 + Svelte 应用，和核心同进程直接链接。
+- iOS：原生界面，经**手写 C ABI**（`core/localclip-ffi`，头文件 `include/localclip.h`）调用核心。
+- Android：原生界面，经**手写 JNI**（`core/localclip-jni`）调用核心。
+- 调试 CLI（`core/localclip-cli`）：和真实设备同协议的对端，用于测试和排查。
 
-数据流：本地剪贴板变化 → 原生监听器抓到 → 调核心 `broadcast_*` → 核心防回写去重 → TCP+加密帧发给组内在线 peer → 对端核心解密去重 → 事件回调宿主 → 宿主写本地剪贴板（带防回写抑制）。
+各平台具体用什么界面框架、剪贴板怎么读、密钥存在哪里、怎么打包，见 `docs/03-platform-constraints.md` 和 `docs/04-tech-stack.md`；模块职责和数据流见 `docs/05-architecture.md`。
 
----
+**协议**：正式定义在 `docs/06-protocol-spec.md`，代码在 `core/localclip-core/src/protocol.rs`。改协议先改文档；只有不兼容的改动才升主版本，同一主版本内用新增 capability 或新消息类型扩展，未知消息和字段要忽略（规则见 `docs/06` 的「协议演化」）。
 
-## 3. 各端技术框架
+**长期技术决定**（理由见 `docs/04`、`docs/06`；要改先按第 1 节说明理由）：
 
-| 端 | UI | 剪贴板入口 | 与核心 | 加密存储 | 产物 |
-|---|---|---|---|---|---|
-| **macOS** | Tauri 2 + Svelte 5（`desktop/`，菜单栏 + 按需面板） | `NSPasteboard.changeCount` 轮询（300 ms），15.4+ 先查 `accessBehavior` | 同进程直接链 Rust | Keychain（`keyring`） | `.app` + `.dmg`（arm64，Apple Development 签名，未公证） |
-| **Windows** | Tauri 2 + Svelte 5（`desktop/`，托盘 + 按需面板） | `AddClipboardFormatListener`（clipboard-master） | 同进程直接链 Rust | DPAPI（`CryptProtectData` 用户域） | `.msi`（未签名，带专用网络防火墙规则） |
-| **iOS** | SwiftUI | 前台 `UIPasteboard` + Share Extension | C ABI（localclip-ffi，经 LocalClipKit） | Keychain（App Group 共享） | `.ipa`（TestFlight/直装） |
-| **Android** | Jetpack Compose | AccessibilityService | JNI（localclip-jni） | EncryptedSharedPreferences | `.apk` |
-
-- macOS 和 Windows 自 v0.4.0 起是 `desktop/` 下**同一个 Tauri 2 App**（identifier `com.localclip.desktop`），取代原来的 SwiftUI Mac App 和单独的 Windows 客户端。状态全在 Rust 后端，Svelte 前端只渲染快照；剪贴板读写走 `arboard`。
-- iOS 用 **`LocalClipKit`** Swift Package（核心包装、状态机、Keychain、共享队列、ClipboardProvider 协议、SwiftUI 视图），主 App 和 Share Extension 只实现平台特定部分。`desktop-macos/LocalClipMac/` 是已被 `desktop/` 取代、待删除的旧 SwiftUI Mac App。
-- Apple 工程用 **XcodeGen**（`desktop-macos/project.yml`）生成，不手动维护 `.xcodeproj`。
-- 协议自 v0.4.0 起是 v2，和 v1 客户端不兼容。仓库里提交的 Android `jniLibs` 和 iOS xcframework 仍是 v1 时的构建，要和桌面端互通需先重跑 `build_android_libs.sh` / `build_rust_apple.sh`。
-
----
-
-## 4. 关键技术决策（已定稿，勿推翻；详见 docs/04-tech-stack.md + 06-protocol-spec.md）
-
-| 项 | 选择 | 排除了 |
+| 项 | 选择 | 不用 |
 |---|---|---|
-| 添加码 | **6 位数字**（如 `427315`） | BIP39 助记词 |
-| 传输 | **TCP** | QUIC/quinn |
-| 握手 | 交换公开 16B nonce → HKDF-SHA256 派生会话密钥 | TLS-PSK |
-| 帧加密 | **ChaCha20-Poly1305**，每帧随机 12B nonce，长度前缀帧 | — |
-| 消息编码 | **JSON**（serde_json），图像走 base64 字段 | Protobuf |
-| FFI | **手写 C ABI + 手写 JNI** | UniFFI |
-| 持久化 | **各端原生加密存储** | redb 核心层 |
-| 设备身份 | 只有 device_id 字符串，**无长期非对称密钥/签名** | Ed25519 |
-| 图像 | **整帧**传输，硬上限 `MAX_IMAGE_BYTES=32 MiB`，帧上限 `MAX_FRAME_BYTES=48 MiB` | 64KB 分块 |
-| 设备列表 | **只显示当前在线**（掉线即移除，三端一致） | 离线置灰保留 |
-| 邀请 | 6 位码 + 一键复制 | 二维码/扫码 |
-| 心跳/重连 | 5s ping、15s 超时判离线、5s 重连扫描、3s connect 超时、多地址尝试(IPv4优先/跳过 link-local) | — |
-| 踢出 | 本地 blocklist（软踢）；硬隔离靠 "New group" 换码 | 全组共识 kick 消息 |
+| 传输 | TCP | QUIC |
+| 握手 | 交换公开随机数，HKDF-SHA256 派生会话密钥 | TLS-PSK |
+| 帧加密 | ChaCha20-Poly1305，长度前缀帧 | — |
+| 消息编码 | JSON（serde_json） | Protobuf |
+| 核心接口 | 手写 C ABI 和手写 JNI | UniFFI |
+| 密钥存储 | 各平台系统安全存储 | 核心层数据库 |
+| 设备身份 | 只有设备 id 字符串，没有长期非对称密钥 | Ed25519 签名 |
+| 设备列表 | 只显示当前在线的设备 | 离线设备置灰保留 |
+| 邀请 | 6 位组码 | 二维码 |
 
-威胁模型：**友好的小型 LAN**（家人/同事），不是对抗性攻击者。所以 6 位码 + AEAD 足够，不上 Ed25519/Noise。
+具体参数（大小上限、心跳和超时等）以 `docs/06` 为准。威胁模型是友好的小型局域网（家人、同事），不是对抗性攻击者；已知限制见 `docs/06` 的「安全模型」和 `docs/08`。
 
 ---
 
-## 5. 项目结构
+## 4. 目录结构
 
 ```
-core/                          Rust workspace（成员：core / cli / ffi / jni）
-  localclip-core/src/          crypto · discovery · transport · protocol · node · embed
-  localclip-core/tests/        two_node.rs（同进程双节点 e2e，默认 ignored）
-  localclip-cli/               调试 CLI（serve --name [--code --port --id --paused]；stdin: 文本 / @img <path> / @kick <id> / @unkick <id>）
-  localclip-ffi/               C ABI（给 Swift / iOS）+ include/localclip.h（手写头文件）
-  localclip-jni/               JNI（给 Kotlin），符号 Java_com_localclip_android_NativeBridge_*
-desktop/                       桌面 App（macOS + Windows）：Tauri 2 + Svelte 5
-  src/routes/+page.svelte      唯一路由：主面板 + 设置页 + 对话框
-  src/lib/                     tokens.css（浅色 + 深色）· ui.ts · components/ · icons/
-  src-tauri/src/               lib.rs（Controller、commands、UiState 快照、事件桥）· group.rs · clip.rs · watch.rs
-                               · perm.rs · netmon.rs · recent.rs · panel.rs · store.rs（state.json）· secret.rs（Keychain / DPAPI）
-  src-tauri/wix/firewall.wxs   MSI 防火墙规则（专用网络：TCP + UDP 5353）
-desktop-macos/                 Apple 工程（XcodeGen）
-  project.yml                  XcodeGen spec（改了它要 `xcodegen generate`）
-  LocalClip.xcodeproj/         生成的工程（提交到 git）
-  LocalClipKit/                Swift Package：iOS 共享代码
-  LocalClipiOS/                iOS 主 App target（iOSClipboardProvider=UIPasteboard）
-  LocalClipShare/              iOS Share Extension target（写 App Group 队列）
-  LocalClipMac/                旧 SwiftUI 菜单栏 App，已被 desktop/ 取代，待删除
-  vendor/                      LocalClipCore.xcframework（build_rust_apple.sh 生成）
-mobile-android/                Gradle + Compose
-  app/src/main/kotlin/com/localclip/android/   MainActivity · LocalClipController · NativeBridge · ClipboardAccessibilityService · AccessibilityUtil · SyncForegroundService（技术债）· ui/AppScreen
-  app/src/main/jniLibs/<abi>/  liblocalclip_jni.so（build_android_libs.sh 生成）
-scripts/                       构建脚本（build_macos_app.sh · build_windows_app.bat · build_rust_apple.sh · build_android_libs.sh）+ 冒烟脚本（smoke_*.sh）
-docs/                          设计文档（01-08 + phases/1-5 + v0.4.0/）—— 真相源
-.github/workflows/ci.yml       CI：macOS + Windows 上跑核心测试、冒烟、桌面测试、打包、启动检查、MSI 安装冒烟
+core/              Rust workspace：localclip-core（核心）、localclip-cli、localclip-ffi、localclip-jni
+desktop/           桌面应用（macOS + Windows）：Tauri 2 + Svelte
+desktop-macos/     Apple 平台的 Xcode 工程（XcodeGen 生成）和预编译的核心 xcframework
+mobile-android/    Android 工程（Gradle）和预编译的核心 .so
+scripts/           构建脚本和冒烟脚本
+docs/              长期文档（01–08）和各版本文档（v<版本>/）
+.github/workflows/ CI
 ```
 
-App Group（iOS）：`group.com.localclip.shared`。Bundle id：桌面（macOS + Windows）=`com.localclip.desktop`，iOS=`com.localclip.ios`，Share=`com.localclip.ios.share`，Android=`com.localclip.android`（旧 SwiftUI Mac App 为 `com.localclip.mac`）。
+更细的结构和各目录职责见 `docs/07-directory-structure.md`。
 
 ---
 
-## 6. 构建 / 测试 / 验证命令
+## 5. 构建、测试和 CI
 
 ```bash
-# Rust 核心测试（14 单测 + 1 双节点 e2e）
-cd core && cargo test
-cd core && cargo test --test two_node -- --ignored --nocapture
+# Rust 核心
+cd core && cargo build --workspace --all-targets
+cd core && cargo test --workspace
+cd core && cargo test --test two_node -- --ignored --nocapture   # 同进程双节点 e2e
 
-# 桌面冒烟（CLI↔CLI / 重连+踢出）
+# 冒烟脚本（CLI 对 CLI）
 ./scripts/smoke_two_processes.sh
 ./scripts/smoke_reconnect_kick.sh
 
-# CLI 调试对端（验证任意端同步用；code 换成对端打印的 6 位码）
-cd core && cargo run --release --bin localclip -- serve --name mac-cli --code 427315
+# CLI 调试对端（code 换成对端显示的组码；其余参数见 serve --help）
+cd core && cargo run --release --bin localclip -- serve --name cli-peer --code <组码>
 
-# macOS 桌面 App（Tauri，desktop/；出 .app + .dmg）
-./scripts/build_macos_app.sh
+# 桌面
+cd desktop && npm ci && npm run check && npm test
+cd desktop/src-tauri && cargo test
+./scripts/build_macos_app.sh          # macOS 包
+scripts\build_windows_app.bat         # Windows 包（在 Windows 上）
 
-# Windows（在 Windows 机器上跑，出 MSI）
-scripts\build_windows_app.bat
+# Apple
+cd desktop-macos && xcodegen generate  # 改了 project.yml 后
+./scripts/build_rust_apple.sh          # 重新生成核心 xcframework
+xcodebuild -project desktop-macos/LocalClip.xcodeproj -scheme LocalClipiOS \
+  -destination 'platform=iOS Simulator,name=<模拟器名>' test
 
-# Apple：生成工程 + 建 xcframework + 构建
-cd desktop-macos && xcodegen generate
-./scripts/build_rust_apple.sh                                   # 改了 Rust 核心后要重跑并重新提交 vendor/xcframework
-xcodebuild -project desktop-macos/LocalClip.xcodeproj -scheme LocalClipiOS -destination 'platform=iOS Simulator,name=iPhone 16 Pro' build
-xcrun simctl boot "iPhone 16 Pro"; open -a Simulator
-xcrun simctl install booted <LocalClip.app 路径>; xcrun simctl launch --console-pty booted com.localclip.ios
-
-# Android（出 .so + APK；改了 Rust 核心后重跑 build_android_libs.sh 并重新提交 jniLibs）
-./scripts/build_android_libs.sh
+# Android
+./scripts/build_android_libs.sh        # 重新生成核心 .so
 cd mobile-android && gradle :app:assembleDebug
 ```
 
-> ⚠️ `scripts/build_macos_app.sh` 已在 v0.4.0 重写为 Tauri 构建脚本（`desktop/`）；`scripts/smoke_macos_gui.sh` 和 `smoke_macos_image.sh` 在 T11 删除。
+某个版本新增的测试和脚本，以该版本 `plan.md` 的测试一节为准；工具链版本基线见 `docs/04-tech-stack.md`。
 
-环境基线：Rust 1.95+ / Node 22+ / Xcode 16+（iOS 18 SDK）/ Android NDK 26 + SDK 34 / Kotlin 2.0 / Tauri 2 / xcodegen。Apple Rust targets：aarch64-apple-darwin、x86_64-apple-darwin、aarch64-apple-ios、aarch64-apple-ios-sim、x86_64-apple-ios。
+**CI**（`.github/workflows/ci.yml`）在指向 `main` 的 PR 上运行，必须全绿才能合并。除了构建和测试，CI 还检查：
+- 被跟踪的文件里没有个人路径和私网 IPv4 地址（见第 7 节）；
+- 发布构建里不含测试专用入口和调试钩子。
 
----
-
-## 7. 进度概览
-
-| Phase | 内容 | 状态 |
-|---|---|---|
-| 1 | Rust 核心 + 桌面文本同步 + CLI | ✅ |
-| 2 | 图像同步 + macOS GUI + Keychain/DPAPI | ✅ |
-| 1补 | Windows Tauri 客户端 | ✅ |
-| 3 | Android（Compose + AccessibilityService + JNI） | 🟡 主体完成，有技术债 |
-| 4 | iOS + macOS 迁 Xcode workspace + 菜单栏驻留 | 🔨 进行中 |
-| 5 | 历史回看/离线补传/全局快捷键/Noise 升级等 | ⏳ |
-
-各 Phase 的详细任务清单与勾选状态在 `docs/phases/`。
-
-**已知技术债**：Phase 3 期间为绕 MIUI 后台读剪贴板限制，违反 docs 加了个前台 Service（`mobile-android/.../SyncForegroundService.kt`）。docs 明确排除前台 Service 方案，MIUI 根因是 appops `READ_CLIPBOARD` 默认 "ask"（用户手动改 allow 即可）。Android 收尾时要拆掉这个 Service、改回纯 AccessibilityService + 写国产 ROM 引导。记在 `docs/phases/phase-3-android.md` 的 T-debt-1。
+新增测试专用入口放在 `test-support` feature 后面，新增调试钩子放在 `cfg(debug_assertions)` 后面，并把对应的发布构建检查加进 CI。
 
 ---
 
-## 8. Git
+## 6. 代码约定
 
-远程：`https://github.com/MonCycleLab/local-clip.git`（默认分支 main，公开开源仓库）。
+- 跨平台一致的逻辑（协议、同步规则、去重、状态机）放 Rust 核心，宿主不重复实现。宿主只做核心做不了的事：界面、系统剪贴板、系统权限、系统安全存储。
+- 改核心对外接口时，C 头文件、JNI 和各宿主的调用一起改，同一个提交里保持能编译。
+- Apple 工程用 XcodeGen 生成：改 `desktop-macos/project.yml`，再 `xcodegen generate`，不手改 `.xcodeproj`。
+- **预编译产物要和源码同步**：`desktop-macos/vendor/` 下的 xcframework、`mobile-android/.../jniLibs/` 下的 `.so` 和生成的 `LocalClip.xcodeproj` 都提交到 git，方便 clone 后直接编译。改了 `core/` 后重跑 `build_rust_apple.sh` / `build_android_libs.sh`，产物和源码一起提交。
+- 只忽略纯构建缓存（`target/`、`node_modules/`、`.build/`、`DerivedData/`、`.gradle/` 等）和机器特定文件（`local.properties`、`.DS_Store`），规则见 `.gitignore`。
+- 测试数据和文档示例里的 IP 地址用文档专用网段（`192.0.2.0/24`、`198.51.100.0/24`、`203.0.113.0/24`）。
 
-```bash
-git clone https://github.com/MonCycleLab/local-clip.git
-```
+---
 
-改动走 PR 合到 main；CI（`.github/workflows/ci.yml`）在 PR 上运行，除构建和测试外还检查被跟踪文件里不能有个人路径和私网 IPv4 地址（文档和测试用 192.0.2.0/24 等文档专用网段）。
+## 7. 安全和隐私（硬性要求）
 
-**仓库策略**：这是要公开的开源项目，凡是别人 clone 后**编译/使用需要的文件都进 git**——包括跨平台预编译产物（`desktop-macos/vendor/*.xcframework`、`mobile-android/.../jniLibs/*.so`）和生成的 Xcode 工程（`LocalClip.xcodeproj`），降低 clone 后的编译门槛。**只忽略**纯构建缓存（`target/`、`node_modules/`、`.build/`、`DerivedData/`、`.gradle/` 等，由 cargo/npm/gradle/xcodebuild 自动重建）和机器特定文件（`local.properties`、`.DS_Store`）。详见 `.gitignore` 注释。
+- **组码和组指纹不进日志、不进配置文件、不进崩溃报告**。组码只存在系统安全存储（钥匙串、DPAPI、Keystore 等）里；配置文件只放和组码无关的数据。原因见 `docs/06` 的「已知限制：局域网内可以离线穷举组码」。
+- 所有数据只在局域网内传输，不上传、不收集遥测。
+- **仓库是公开的**。被跟踪的文件（代码、文档、测试）以及提交信息、PR 描述里都不写：本机路径、用户名、设备信息、真实截图、人名、内部沟通内容。文档写成中性的项目文档，不写谁在哪天决定了什么。
+- CI 的个人路径和私网地址检查必须保持通过；不要为了通过检查而放宽它，确实需要例外的测试文件要写明理由。
 
-> 注意：xcframework 和 jniLibs 是 Rust 核心的编译产物。**改了 `core/` 后**要重跑 `build_rust_apple.sh` / `build_android_libs.sh` 重新生成并**一并提交**，否则提交里的二进制会和源码不同步。
+---
 
-AI agent 生成的提交，信息末尾带 Co-Authored-By 行，例如：
-```
-Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
-```
+## 8. 测试要求
+
+- 能自动验证的先在本机或 CI 上自动验证；只有真机才能验证的，写进该版本的手动测试清单，最后统一做。
+- **读写真实剪贴板的长时间测试一律用假剪贴板**（注入的替身实现），不占用开发机的真实剪贴板。确实要测真实剪贴板的，只做短时间的往返检查。
+- **不占用前台**：测试不抢开发机的焦点、鼠标和键盘；iOS 模拟器测试不打开 Simulator.app，跑完执行 `xcrun simctl shutdown`。
+- Windows 和 Android 的自动化测试在 GitHub Actions 上跑；iOS 在本机用 `xcodebuild` 加模拟器跑。
+
+---
+
+## 9. 提交和 PR
+
+- 远程仓库 `https://github.com/MonCycleLab/local-clip.git`，默认分支 `main`。改动走分支和 PR 合入 `main`，不直接推送 `main`。
+- 提交作者使用 GitHub 提供的 noreply 邮箱（`<id>+<用户名>@users.noreply.github.com`），不用个人或公司邮箱。
+- 提交信息用英文，带类型前缀（如 `feat:`、`fix:`、`docs:`、`ci:`、`chore:`、`release:`）。
+- 提交信息和 PR 描述同样遵守第 7 节的隐私要求。
+- AI agent 生成的提交，信息末尾带 Co-Authored-By 行，例如：
+  ```
+  Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+  ```
