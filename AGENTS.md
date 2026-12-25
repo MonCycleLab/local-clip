@@ -7,12 +7,9 @@
 
 ## 0. 与用户协作的方式
 
-- **用中文回复。** 用户用中文交流。
 - **渐进式、不留尾巴**：每个 Phase 要从实际架构上做完整、自己验证通过再交付，不要做一半丢给用户。
 - **偏离计划时先判断"改后是否更好"**：更好就采用并**同步改 docs**；只是开发顺序问题就按 docs 走。
 - **docs/ 是真相源**。任何架构/决策问题先查 docs/。改了实现必须同步改 docs，保持一致，不能出现 docs 与代码冲突。
-- **提交/推送 git 前征求用户同意**（除非用户当次说了直接推）。
-- 用户有 5 小时用量限制：别一次堆太多步骤导致中途被截断；做完一个可验证的小步就停下汇报。
 
 ---
 
@@ -62,13 +59,15 @@
 
 | 端 | UI | 剪贴板入口 | 与核心 | 加密存储 | 产物 |
 |---|---|---|---|---|---|
-| **Windows** | Tauri 2 + Svelte/TS | `AddClipboardFormatListener`（clipboard-master） | 同进程直接链 Rust | DPAPI | `.msi` / 便携 `.exe` |
-| **macOS** | SwiftUI（菜单栏 App，MenuBarExtra） | `NSPasteboard` 轮询 | C ABI（localclip-ffi） | Keychain | `.app` |
-| **iOS** | SwiftUI | 前台 `UIPasteboard` + Share Extension | C ABI（同 macOS，共享 LocalClipKit） | Keychain（App Group 共享） | `.ipa`（TestFlight/直装） |
+| **macOS** | Tauri 2 + Svelte 5（`desktop/`，菜单栏 + 按需面板） | `NSPasteboard.changeCount` 轮询（300 ms），15.4+ 先查 `accessBehavior` | 同进程直接链 Rust | Keychain（`keyring`） | `.app` + `.dmg`（arm64，Apple Development 签名，未公证） |
+| **Windows** | Tauri 2 + Svelte 5（`desktop/`，托盘 + 按需面板） | `AddClipboardFormatListener`（clipboard-master） | 同进程直接链 Rust | DPAPI（`CryptProtectData` 用户域） | `.msi`（未签名，带专用网络防火墙规则） |
+| **iOS** | SwiftUI | 前台 `UIPasteboard` + Share Extension | C ABI（localclip-ffi，经 LocalClipKit） | Keychain（App Group 共享） | `.ipa`（TestFlight/直装） |
 | **Android** | Jetpack Compose | AccessibilityService | JNI（localclip-jni） | EncryptedSharedPreferences | `.apk` |
 
-- macOS / iOS 共享 **`LocalClipKit`** Swift Package（核心包装、状态机、Keychain、共享队列、ClipboardProvider 协议、SwiftUI 视图），各自只实现平台特定的剪贴板 provider + App 入口。
+- macOS 和 Windows 自 v0.4.0 起是 `desktop/` 下**同一个 Tauri 2 App**（identifier `com.localclip.desktop`），取代原来的 SwiftUI Mac App 和单独的 Windows 客户端。状态全在 Rust 后端，Svelte 前端只渲染快照；剪贴板读写走 `arboard`。
+- iOS 用 **`LocalClipKit`** Swift Package（核心包装、状态机、Keychain、共享队列、ClipboardProvider 协议、SwiftUI 视图），主 App 和 Share Extension 只实现平台特定部分。`desktop-macos/LocalClipMac/` 是已被 `desktop/` 取代、待删除的旧 SwiftUI Mac App。
 - Apple 工程用 **XcodeGen**（`desktop-macos/project.yml`）生成，不手动维护 `.xcodeproj`。
+- 协议自 v0.4.0 起是 v2，和 v1 客户端不兼容。仓库里提交的 Android `jniLibs` 和 iOS xcframework 仍是 v1 时的构建，要和桌面端互通需先重跑 `build_android_libs.sh` / `build_rust_apple.sh`。
 
 ---
 
@@ -97,30 +96,35 @@
 ## 5. 项目结构
 
 ```
-core/                          Rust workspace
+core/                          Rust workspace（成员：core / cli / ffi / jni）
   localclip-core/src/          crypto · discovery · transport · protocol · node · embed
-  localclip-cli/               调试 CLI（serve --name --code [--port --id]；stdin: 文本 / @img <path> / @kick <id> / @unkick <id>）
-  localclip-ffi/               C ABI（给 Swift/Tauri）+ include/localclip.h（手写头文件）
+  localclip-core/tests/        two_node.rs（同进程双节点 e2e，默认 ignored）
+  localclip-cli/               调试 CLI（serve --name [--code --port --id --paused]；stdin: 文本 / @img <path> / @kick <id> / @unkick <id>）
+  localclip-ffi/               C ABI（给 Swift / iOS）+ include/localclip.h（手写头文件）
   localclip-jni/               JNI（给 Kotlin），符号 Java_com_localclip_android_NativeBridge_*
-desktop-windows/               Tauri 2
-  src-tauri/src/lib.rs         Controller + Tauri commands + 事件桥 + clipboard-master 监听
-  src-tauri/src/store.rs       JSON 配置 + Windows DPAPI 加密添加码
-  src/routes/+page.svelte      两栏 UI
-desktop-macos/                 Apple workspace（XcodeGen）
+desktop/                       桌面 App（macOS + Windows）：Tauri 2 + Svelte 5
+  src/routes/+page.svelte      唯一路由：主面板 + 设置页 + 对话框
+  src/lib/                     tokens.css（浅色 + 深色）· ui.ts · components/ · icons/
+  src-tauri/src/               lib.rs（Controller、commands、UiState 快照、事件桥）· group.rs · clip.rs · watch.rs
+                               · perm.rs · netmon.rs · recent.rs · panel.rs · store.rs（state.json）· secret.rs（Keychain / DPAPI）
+  src-tauri/wix/firewall.wxs   MSI 防火墙规则（专用网络：TCP + UDP 5353）
+desktop-macos/                 Apple 工程（XcodeGen）
   project.yml                  XcodeGen spec（改了它要 `xcodegen generate`）
-  LocalClipKit/                Swift Package：三端共享代码
-  LocalClipMac/                macOS 菜单栏 App target（MacClipboardProvider=NSPasteboard）
+  LocalClip.xcodeproj/         生成的工程（提交到 git）
+  LocalClipKit/                Swift Package：iOS 共享代码
   LocalClipiOS/                iOS 主 App target（iOSClipboardProvider=UIPasteboard）
   LocalClipShare/              iOS Share Extension target（写 App Group 队列）
+  LocalClipMac/                旧 SwiftUI 菜单栏 App，已被 desktop/ 取代，待删除
   vendor/                      LocalClipCore.xcframework（build_rust_apple.sh 生成）
 mobile-android/                Gradle + Compose
-  app/src/main/kotlin/com/localclip/android/   MainActivity · LocalClipController · NativeBridge · ClipboardAccessibilityService · ui/AppScreen
+  app/src/main/kotlin/com/localclip/android/   MainActivity · LocalClipController · NativeBridge · ClipboardAccessibilityService · AccessibilityUtil · SyncForegroundService（技术债）· ui/AppScreen
   app/src/main/jniLibs/<abi>/  liblocalclip_jni.so（build_android_libs.sh 生成）
-scripts/                       构建脚本 + 冒烟脚本
-docs/                          设计文档（01-08 + phases/1-5）—— 真相源
+scripts/                       构建脚本（build_macos_app.sh · build_windows_app.bat · build_rust_apple.sh · build_android_libs.sh）+ 冒烟脚本（smoke_*.sh）
+docs/                          设计文档（01-08 + phases/1-5 + v0.4.0/）—— 真相源
+.github/workflows/ci.yml       CI：macOS + Windows 上跑核心测试、冒烟、桌面测试、打包、启动检查、MSI 安装冒烟
 ```
 
-App Group（iOS）：`group.com.localclip.shared`。Bundle id：mac=`com.localclip.mac`，iOS=`com.localclip.ios`，Share=`com.localclip.ios.share`，Windows=`com.localclip.win`，Android=`com.localclip.android`。
+App Group（iOS）：`group.com.localclip.shared`。Bundle id：桌面（macOS + Windows）=`com.localclip.desktop`，iOS=`com.localclip.ios`，Share=`com.localclip.ios.share`，Android=`com.localclip.android`（旧 SwiftUI Mac App 为 `com.localclip.mac`）。
 
 ---
 
@@ -181,14 +185,19 @@ cd mobile-android && gradle :app:assembleDebug
 
 ## 8. Git
 
-远程：`git@github.com:S1ashG/localClip.git`（分支 main，公开开源仓库）。
+远程：`https://github.com/MonCycleLab/local-clip.git`（默认分支 main，公开开源仓库）。
+
+```bash
+git clone https://github.com/MonCycleLab/local-clip.git
+```
+
+改动走 PR 合到 main；CI（`.github/workflows/ci.yml`）在 PR 上运行，除构建和测试外还检查被跟踪文件里不能有个人路径和私网 IPv4 地址（文档和测试用 192.0.2.0/24 等文档专用网段）。
 
 **仓库策略**：这是要公开的开源项目，凡是别人 clone 后**编译/使用需要的文件都进 git**——包括跨平台预编译产物（`desktop-macos/vendor/*.xcframework`、`mobile-android/.../jniLibs/*.so`）和生成的 Xcode 工程（`LocalClip.xcodeproj`），降低 clone 后的编译门槛。**只忽略**纯构建缓存（`target/`、`node_modules/`、`.build/`、`DerivedData/`、`.gradle/` 等，由 cargo/npm/gradle/xcodebuild 自动重建）和机器特定文件（`local.properties`、`.DS_Store`）。详见 `.gitignore` 注释。
 
 > 注意：xcframework 和 jniLibs 是 Rust 核心的编译产物。**改了 `core/` 后**要重跑 `build_rust_apple.sh` / `build_android_libs.sh` 重新生成并**一并提交**，否则提交里的二进制会和源码不同步。
 
-提交信息末尾带：
+AI agent 生成的提交，信息末尾带 Co-Authored-By 行，例如：
 ```
-🤖 Generated with [Claude Code](https://claude.com/claude-code)
-Co-Authored-By: Claude <noreply@anthropic.com>
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
 ```
